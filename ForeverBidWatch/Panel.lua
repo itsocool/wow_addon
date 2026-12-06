@@ -400,7 +400,7 @@ local function bindHistoryRow(row, data)
     row.amount:SetText(price(data.requestedUnitPrice))
     row.count:SetText(tostring(data.requestedQuantity))
     row.selection:Hide()
-    row.state:SetText(data.reason or data.status or "")
+    row.state:SetText(complete and "구매 완료" or data.reason or data.status or "")
     if complete then
         row.state:SetTextColor(0.51, 0.85, 0.48)
     else

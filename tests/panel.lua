@@ -461,7 +461,7 @@ click("구매 확정")
 assert(calls.ConfirmCommoditiesPurchase == 1)
 assert(#visibleRows(history) == 0 and not visibleText("서버 견적을 확인한 뒤 구매를 확정하세요.", history))
 fire("COMMODITY_PURCHASED", 2770, 5)
-assert(visibleText("완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-20:12|t")
+assert(visibleText("구매 완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-20:12|t")
 assert(visibleRows(history)[1].count:GetText() == "5")
 assert(findButton(stopLabel).enabled == false)
 
@@ -531,7 +531,7 @@ assert(inputs[1]:GetText() == "Copper Ore" and inputs[3]:GetNumber() == 1)
 click("삭제")
 assert(#ForeverBidWatchDB.watches == 0 and #visibleRows(search) == 0 and #visibleRows(history) == 3)
 assert(findButton("구매 감시 시작").enabled == false and ForeverBidWatchDB.lastSelectedItemID == nil)
-assert(visibleText("완료"))
+assert(visibleText("구매 완료"))
 
 -- Reopening the tab restores a selection on a later page without querying.
 for index = 1, 12 do ForeverBidWatchDB.watches[index] = { id = index, cap = 100 } end
@@ -611,7 +611,7 @@ assert(#visibleRows(history) > 0 and not visibleText("서버 견적을 기다리
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 advance(0.66)
 local latestReceipt = visibleRows(history)[1]
-assert(latestReceipt.state:GetText() == "수량 미확인")
+assert(latestReceipt.state:GetText() == "구매 완료")
 assert(latestReceipt.amount:GetText() == "|Ttest-coins-20:12|t" and latestReceipt.count:GetText() == "3")
 local tooltipLines = {}
 GameTooltip = {
@@ -656,7 +656,7 @@ fire("COMMODITY_PRICE_UPDATED", 20, 100)
 assert(historyScroll:GetDataProviderSize() == 0)
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 advance(0.66)
-assert(historyScroll:GetDataProviderSize() == 1 and visibleRows(history)[1].state:GetText() == "수량 미확인")
+assert(historyScroll:GetDataProviderSize() == 1 and visibleRows(history)[1].state:GetText() == "구매 완료")
 
 pcall = luaPcall
 print("Panel workflow tests passed")
