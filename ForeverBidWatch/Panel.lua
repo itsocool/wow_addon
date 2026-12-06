@@ -48,7 +48,9 @@ local function attachTab()
     panel:SetParent(AuctionHouseFrame)
     panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 10, -29)
     panel:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -10, 31)
-    tabLibrary:CreateTab(addonName, panel, addonName, "포에버 경매장 구매 도우미")
+    local version = C_AddOns.GetAddOnMetadata(addonName, "Version")
+    local suffix = version and version ~= "" and (" v" .. version) or ""
+    tabLibrary:CreateTab(addonName, panel, addonName .. suffix, "포에버 경매장 구매 도우미" .. suffix)
 end
 
 local function section(title, width, height, x, y)
@@ -100,6 +102,12 @@ local function setupRow(row, amountX, amountWidth, onClick)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetHyperlink(data.link or ("item:" .. data.id))
         if data.message then GameTooltip:AddLine(data.message, 1, 0.82, 0, true) end
+        if data.requestedQuantity and not data.quantity then
+            GameTooltip:AddLine(string.format("요청 수량 %d개", data.requestedQuantity))
+        end
+        if data.requestedTotal and not data.total then
+            GameTooltip:AddLine("요청 총액 " .. price(data.requestedTotal))
+        end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -287,7 +295,7 @@ local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX)
 end
 
 listHeader(search, 265, 151, "가격", 448)
-listHeader(history, 246, 128, "총액", 390)
+listHeader(history, 246, 128, "총액", 376)
 local historyStateHeader = text(history, 430, -36, 84, "GameFontNormalSmall")
 historyStateHeader:SetJustifyH("CENTER")
 historyStateHeader:SetText("상태")
@@ -367,7 +375,8 @@ local function showResults(entries, emptyMessage)
 end
 
 for _, row in ipairs(historyList.rows) do
-    row.count = text(row, 390, -4, 52, "GameFontHighlightSmall")
+    row.count = text(row, 376, -4, 52, "GameFontHighlightSmall")
+    row.count:SetJustifyH("CENTER")
     row.state = text(row, 420, -4, 94, "GameFontHighlightSmall")
     row.state:SetJustifyH("CENTER")
 end
@@ -615,10 +624,11 @@ render = function()
     historyList.next:SetShown(not purchaseNote)
     historyList.counter:SetShown(not purchaseNote)
     showList(historyList, purchaseNote and {} or engine.quickResults, purchaseNote or "아직 구매 결과가 없습니다.", function(row, data)
-        row.amount:SetText(data.total and price(data.total) or "—")
-        row.count:SetText(data.quantity and tostring(data.quantity) or "—")
+        local missing = data.status == "실패" and "—" or "미확인"
+        row.amount:SetText(data.total and price(data.total) or missing)
+        row.count:SetText(data.quantity and tostring(data.quantity) or missing)
         row.selection:Hide()
-        row.state:SetText(data.reason or data.status or "")
+        row.state:SetText(data.status == "완료" and data.status or data.reason or data.status or "")
         if data.status == "완료" then
             row.state:SetTextColor(0.51, 0.85, 0.48)
         else

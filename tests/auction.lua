@@ -310,6 +310,67 @@ local function watchResults(env, event)
 end
 
 do
+    local env = watchSetup(5)
+    env.commodities = { { unitPrice = 20, quantity = 2 } }
+    watchResults(env)
+    env:advance(0.66)
+    env.commodities = { { unitPrice = 20, quantity = 4 }, { unitPrice = 30, quantity = 1 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    local rows = env.engine:VisibleResults()
+    assert(#rows == 2 and rows[1].quantity == 4)
+    local oldListing = rows[1].listing
+
+    env:advance(0.66)
+    env.commodities = { { unitPrice = 40, quantity = 3 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    rows = env.engine:VisibleResults()
+    assert(#rows == 3 and rows[1].quantity == 4 and rows[3].unitPrice == 40, "Different price rows must coexist until they expire")
+    assert(not env.engine:GetCandidate(nil, oldListing) and env.engine:GetCandidate().unitPrice == 40)
+
+    env:advance(0.7)
+    assert(#env.engine:VisibleResults() == 3, "A quantity update must restart that row's expiry")
+    env:advance(0.65)
+    rows = env.engine:VisibleResults()
+    assert(#rows == 1 and rows[1].unitPrice == 40)
+    env:advance(0.66)
+    assert(#env.engine:VisibleResults() == 0 and not env.engine:GetCandidate())
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.onCall = function(method)
+        if method == "ConfirmCommoditiesPurchase" then env.engine:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
+    end
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    assert(not env.engine.order and env.engine.watch, "A rejected confirmation must immediately release the order")
+    assert(env.engine.quickResults[1].status == "실패")
+
+    env.onCall = nil
+    env:advance(0.66)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    assert(env:count("ConfirmCommoditiesPurchase") == 2 and env.engine.quickResults[1].status == "완료")
+end
+
+do
+    local env = watchSetup(1)
+    env.items = { [0] = { { auctionID = 7, buyoutAmount = 40, quantity = 1 } } }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    env.onCall = function(method)
+        if method == "PlaceBid" then env.engine:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
+    end
+    env.engine:BuyCandidate()
+    assert(not env.engine.order and env.engine.watch and env.engine.quickResults[1].status == "실패")
+    env.onCall = nil
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine:BuyCandidate() and env:count("PlaceBid") == 2)
+end
+
+do
     local env = watchSetup(2)
     watchResults(env)
     assert(env.engine:GetCandidate().total == 40)
@@ -369,7 +430,7 @@ do
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local watch = env.engine.watch
     assert(watch.candidate.quantity == 5 and watch.candidate.total == 100)
-    env:advance(2)
+    env:advance(1)
     assert(env:count("SendBrowseQuery") == 1)
     assert(env.engine:BuyCandidate() and not env.engine:BuyCandidate())
     assert(env:count("StartCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)

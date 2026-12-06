@@ -213,9 +213,15 @@ function PanelTemplates_DeselectTab(tab) tab.selected = false end
 WOW_PROJECT_ID, WOW_PROJECT_CAMELOT = 10, 10
 strmatch = string.match
 
+local toc = assert(io.open("ForeverBidWatch/ForeverBidWatch.toc"))
+local version = assert(toc:read("*a"):match("## Version: ([%d.]+)"))
+toc:close()
+local addonTabLabel = "ForeverBidWatch v" .. version
 C_AddOns = {
     GetAddOnMetadata = function(name, field)
-        assert(name == "ForeverBidWatch" and field == "Category")
+        assert(name == "ForeverBidWatch")
+        if field == "Version" then return version end
+        assert(field == "Category")
         return "경매"
     end,
 }
@@ -293,8 +299,9 @@ fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.Auction
 local panel = ForeverBidWatchPanel
 assert(panel:GetParent() == AuctionHouseFrame and not panel:IsShown())
 assert(AuctionHouseFrame.BuyFrame:IsShown())
-click("ForeverBidWatch")
+click(addonTabLabel)
 assert(panel:IsShown() and not AuctionHouseFrame.BuyFrame:IsShown())
+assert(AuctionHouseFrame:GetText() == "포에버 경매장 구매 도우미 v" .. version)
 local conditions = assert(visibleText("구매 조건")):GetParent()
 local search = assert(visibleText("검색 결과")):GetParent()
 local history = assert(visibleText("구매 결과")):GetParent()
@@ -310,7 +317,7 @@ SlashCmdList.FOREVERBIDWATCH()
 assert(panel:IsShown() and not AuctionHouseFrame.AuctionsFrame:IsShown())
 SlashCmdList.FOREVERBIDWATCH()
 assert(not panel:IsShown() and AuctionHouseFrame.BuyFrame:IsShown())
-click("ForeverBidWatch")
+click(addonTabLabel)
 advance(1)
 assert(not calls.SendBrowseQuery)
 assert(findButton("구매 감시 시작").enabled == false and findButton("즉시 구매").enabled == false)
@@ -350,7 +357,7 @@ local tabLibrary = LibStub("LibAHTab-1-0")
 local otherPanel = CreateFrame("Frame", nil, AuctionHouseFrame)
 tabLibrary:CreateTab("OtherAuctionAddon", otherPanel, "Other")
 click("Other")
-click("ForeverBidWatch")
+click(addonTabLabel)
 assert(panel:IsShown() and not otherPanel:IsShown())
 assert(inputs[1]:GetText() == "Copper Ore" and inputs[5]:GetNumber() == 3)
 
@@ -408,7 +415,7 @@ click("Other")
 assert(not panel:IsShown())
 fire("COMMODITY_PRICE_UPDATED", 20, 60)
 assert(calls.CancelCommoditiesPurchase == 1 and not calls.ConfirmCommoditiesPurchase)
-click("ForeverBidWatch")
+click(addonTabLabel)
 fire("AUCTION_HOUSE_CLOSED")
 assert(not ForeverBidWatchPanel:IsShown() and not calls.ConfirmCommoditiesPurchase)
 commodityResults = originalCommodityResults
@@ -418,7 +425,7 @@ commodityResults = { commodityResults[1], { unitPrice = 40, quantity = 1 }, { un
 ForeverBidWatchDB.watches = { { id = 2770, cap = 100 } }
 ForeverBidWatchDB.lastSelectedItemID = 12345
 fire("AUCTION_HOUSE_SHOW")
-click("ForeverBidWatch")
+click(addonTabLabel)
 assert(inputs[1]:GetText() == "Copper Ore" and inputs[5]:GetText() == ""
     and ForeverBidWatchDB.lastSelectedItemID == 2770 and ForeverBidWatchDB.watches[1].cap == 100)
 click("구매 감시 시작")
@@ -427,7 +434,7 @@ advance(0.7)
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 advance(0.7)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
-advance(2)
+advance(1)
 assert(calls.SendBrowseQuery == 2 and calls.SendSearchQuery == 3)
 click(stopLabel)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
@@ -487,6 +494,8 @@ gear[1].buyoutAmount = 55
 fire("ITEM_SEARCH_RESULTS_UPDATED", key)
 chosen = visibleRows(search)[2]
 assert(chosen.data.price == 55 and findButton("즉시 구매").enabled)
+local retained = visibleRows(search)[3]
+assert(retained.data.price == 60 and not retained.enabled)
 assert(not visibleText("검색 중…"))
 userInput = true
 chosen.scripts.OnDoubleClick(chosen, "LeftButton")
@@ -527,7 +536,7 @@ ForeverBidWatchDB.lastSelectedItemID = 11
 ForeverBidWatchDB.watches[11].quantity = 1000000000000000
 local previousBrowseCount = calls.SendBrowseQuery
 click("Other")
-click("ForeverBidWatch")
+click(addonTabLabel)
 assert(inputs[1]:GetText() == "Item 11" and visibleText("Item 11"))
 assert(inputs[5]:GetText() == "1000000000000000")
 assert(calls.SendBrowseQuery == previousBrowseCount)
@@ -562,7 +571,7 @@ keepWatching:SetChecked(true)
 click("저장")
 assert(ForeverBidWatchDB.watches[14].keepWatching)
 click("Other")
-click("ForeverBidWatch")
+click(addonTabLabel)
 assert(keepWatching:GetChecked())
 
 -- A missing purchase reply must leave the selected item available for monitoring.
@@ -570,7 +579,7 @@ C_AuctionHouse.GetBrowseResults = function() return { { itemKey = key } } end
 commodityResults = { { unitPrice = 20, quantity = 5 } }
 ForeverBidWatchDB.lastSelectedItemID = key.itemID
 click("Other")
-click("ForeverBidWatch")
+click(addonTabLabel)
 click("구매 감시 시작")
 advance(1)
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
@@ -597,7 +606,16 @@ fire("COMMODITY_PRICE_UPDATED", 20, 60)
 assert(#visibleRows(history) > 0 and not visibleText("서버 견적을 기다리는 중…", history))
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 advance(0.66)
-assert(visibleText("수량 미확인") and visibleRows(history)[1].count:GetText() == "—")
+local latestReceipt = visibleRows(history)[1]
+assert(latestReceipt.state:GetText() == "완료")
+assert(latestReceipt.amount:GetText() == "미확인" and latestReceipt.count:GetText() == "미확인")
+local tooltipLines = {}
+GameTooltip = {
+    SetOwner = noop, SetHyperlink = noop, Show = noop,
+    AddLine = function(_, line) tooltipLines[#tooltipLines + 1] = line end,
+}
+latestReceipt.scripts.OnEnter(latestReceipt)
+assert(tooltipLines[2] == "요청 수량 3개" and tooltipLines[3] == "요청 총액 |Ttest-coins-60:12|t")
 assert(findButton(stopLabel).enabled and calls.ConfirmCommoditiesPurchase == 3)
 click(stopLabel)
 assert(not visibleText("검색 중…"))

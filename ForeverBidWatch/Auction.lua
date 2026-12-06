@@ -5,6 +5,7 @@ Auction.__index = Auction
 local REQUEST_INTERVAL = 0.65
 local REQUEST_TIMEOUT = 8
 local COMMODITY_DETAILS_GRACE = 0.65
+local WATCH_RESULT_LIFETIME = 2
 
 local function keyID(key)
     return table.concat({ key.itemID, key.itemLevel or 0, key.itemSuffix or 0, key.battlePetSpeciesID or 0 }, ":")
@@ -51,7 +52,7 @@ end
 
 function Auction:Call(method, ...)
     local internal = self.internal
-    self.internal = true
+    self.internal = method
     local ok, err = pcall(self.api[method], ...)
     self.internal = internal
     if not ok then geterrorhandler()(err) end
@@ -104,6 +105,7 @@ function Auction:FinishScan(message, partial)
         local watch = self.watch
         if not partial then
             self.results = scan.results
+            self:RefreshWatchRows(watch)
             if not self.order then
                 self:OfferCandidate()
                 if not watch.candidate and watch.scope and watch.pending == 0 and watch.condition.keepWatching then
@@ -263,7 +265,7 @@ function Auction:StartWatch(condition, message, remaining)
     if not condition or not self.open or self.scan or self.order or self.watch or self.unanswered then
         return false
     end
-    self.watch = { condition = condition, remaining = remaining or condition.quantity, pending = 0 }
+    self.watch = { condition = condition, remaining = remaining or condition.quantity, pending = 0, rows = {} }
     self.purchaseNote = nil
     self.results, self.batch, self.partial = {}, nil, nil
     self:Scan({ condition }, false, true)
@@ -346,14 +348,60 @@ function Auction:CommodityRows(id, cap)
     return rows, tiers, available
 end
 
-function Auction:VisibleResults()
+local function listingRows(results)
     local rows = {}
-    for _, result in ipairs(self.results) do
+    for _, result in ipairs(results) do
         if result.commodity then
             for _, row in ipairs(result.rows) do rows[#rows + 1] = row end
         else
             rows[#rows + 1] = result
         end
+    end
+    return rows
+end
+
+function Auction:RefreshWatchRows(watch)
+    local results, retained = self.results, watch.rows
+    local rows = listingRows(results)
+    if #rows == 0 then return end
+
+    local expiry = self.now() + WATCH_RESULT_LIFETIME
+    local occurrences = {}
+    for _, row in ipairs(rows) do
+        local key
+        if row.auctionID then
+            key = table.concat({ "item", row.auctionID, row.price }, ":")
+        else
+            -- The server can return separate stacks with the same unit price.
+            local group = not row.buyable and "owned" or row.available < row.quantity and "mixed" or "available"
+            local priceGroup = table.concat({ "commodity", row.id, row.unitPrice, group }, ":")
+            occurrences[priceGroup] = (occurrences[priceGroup] or 0) + 1
+            key = priceGroup .. ":" .. occurrences[priceGroup]
+        end
+        retained[key] = { row = row, expiry = expiry }
+    end
+    self.after(WATCH_RESULT_LIFETIME, function()
+        if self.watch ~= watch or watch.rows ~= retained then return end
+        local expired = false
+        for key, entry in pairs(retained) do
+            if entry.expiry <= expiry then
+                retained[key] = nil
+                expired = true
+            end
+        end
+        if self.results == results then
+            self.results, watch.candidate = {}, nil
+        end
+        if expired then self:Update() end
+    end)
+end
+
+function Auction:VisibleResults()
+    local rows = {}
+    if self.watch then
+        for _, entry in pairs(self.watch.rows) do rows[#rows + 1] = entry.row end
+    else
+        rows = listingRows(self.results)
     end
     table.sort(rows, function(a, b)
         if a.unitPrice ~= b.unitPrice then return a.unitPrice < b.unitPrice end
@@ -478,6 +526,7 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
         local receipt = {
             id = result.id, name = result.name, link = result.link, quantity = quantity,
             total = total, status = outcome, message = message, reason = reason,
+            requestedQuantity = order.quantity, requestedTotal = order.total,
         }
         order.receipt = receipt
         table.insert(self.quickResults, 1, receipt)
@@ -701,7 +750,7 @@ function Auction:Prepare(result, quantity, candidate)
     self.order = order
     if order.watch and direct then
         self.results = {}
-        order.watch.candidate = nil
+        order.watch.rows, order.watch.candidate = {}, nil
     end
     if result.commodity then
         self.after(REQUEST_TIMEOUT, function()
@@ -965,9 +1014,18 @@ function Auction:OnEvent(event, value, other)
     if not order then return end
     if event == "COMMODITY_PRICE_UPDATED" then
         self:Quote(value, other)
-    elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" and order.stage == "waiting"
-        and type(self.internal) == "table" and self.internal.method == "StartCommoditiesPurchase" then
-        self:FinishOrder("경매장이 견적 요청을 처리하지 못했습니다.", true, "실패", nil, "견적 요청 거절")
+    elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+        local method = type(self.internal) == "table" and self.internal.method or self.internal
+        if order.stage == "waiting" and method == "StartCommoditiesPurchase" then
+            self:FinishOrder("경매장이 견적 요청을 처리하지 못했습니다.", true, "실패", nil, "견적 요청 거절")
+        elseif order.stage == "buying" then
+            local message = "경매장이 구매 요청을 처리하지 못했습니다. 다시 눌러 주세요."
+            if method == "ConfirmCommoditiesPurchase" then
+                self:CancelQuote(message, true, "실패", "구매 요청 거절")
+            elseif method == "PlaceBid" then
+                self:FinishOrder(message, true, "실패", nil, "구매 요청 거절")
+            end
+        end
     elseif event == "COMMODITY_PRICE_UNAVAILABLE" and order.result.commodity and order.stage ~= "buying" then
         if order.stage == "discard" then
             self:FinishOrder("구매를 취소했습니다.")
