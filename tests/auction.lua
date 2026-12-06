@@ -150,14 +150,17 @@ do
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
     assert(env.engine:Confirm())
     env.engine:OnEvent("COMMODITY_PURCHASE_FAILED")
-    assert(env.engine.quickResults[1].status == "실패" and env.engine.quickResults[2] == receipt)
+    local failed = env.engine.quickResults[1]
+    assert(failed.status == "실패" and failed.quantity == nil and failed.total == nil)
+    assert(env.engine.quickResults[2] == receipt)
 
     result = commoditySearch(env)
     assert(env.engine:Prepare(result, 1))
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
     assert(env.engine:Confirm())
     env.engine:Close()
-    assert(env.engine.quickResults[1].status == "확인 필요")
+    local unanswered = env.engine.quickResults[1]
+    assert(unanswered.status == "확인 필요" and unanswered.quantity == nil and unanswered.total == nil)
 end
 
 do
@@ -409,6 +412,28 @@ do
 end
 
 do
+    local env = watchSetup(5)
+    env.commodities = { { unitPrice = 20, quantity = 2 } }
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
+    env:advance(0.66)
+    assert(not env.engine.order, "The native commodity success event must release the completed order")
+    assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == nil)
+
+    env.commodities = { { unitPrice = 18, quantity = 4 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:GetCandidate().quantity == 3 and env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 18, 54)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    assert(env.engine.order and env.engine.order.quantity == 3, "A delayed quantity event must not finish the next order")
+    env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
+    env:advance(0.66)
+    assert(not env.engine.order and env.engine.watch.remaining == 0 and env:count("ConfirmCommoditiesPurchase") == 2)
+end
+
+do
     local env = watchSetup(1)
     watchResults(env)
     local startsAtRender
@@ -430,7 +455,8 @@ do
         end
     end
     assert(env.engine:BuyCandidate())
-    assert(not env.engine.order and env.engine.scan and env.engine.quickResults[1].reason == "견적 요청 거절")
+    assert(not env.engine.order and env.engine.scan and #env.engine.quickResults == 0)
+    assert(env.engine.message == "경매장이 견적 요청을 처리하지 못했습니다.")
     assert(env:count("StartCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
 end
 
@@ -471,7 +497,7 @@ do
     assert(env.engine.watch.candidate.result.auctionID == 2)
     env.items[0][2].buyoutAmount = 21
     assert(not env.engine:BuyCandidate() and env:count("PlaceBid") == 0)
-    assert(env.engine.quickResults[1].status == "실패")
+    assert(#env.engine.quickResults == 0 and env.engine.message:find("가격이나 수량이 바뀌었거나", 1, true))
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
     assert(env.engine:BuyCandidate() and not env.engine:BuyCandidate())
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
@@ -506,20 +532,21 @@ do
     watchResults(env)
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 40)
-    assert(env:count("ConfirmCommoditiesPurchase") == 0 and env.engine.quickResults[1].status == "실패")
+    assert(env:count("ConfirmCommoditiesPurchase") == 0 and #env.engine.quickResults == 0)
+    assert(env.engine.message == "가격 또는 구매 가능 수량이 바뀌었습니다.")
     watchResults(env)
     assert(env.engine:BuyCandidate())
     env.duration = 0
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     assert(env:count("ConfirmCommoditiesPurchase") == 0)
-    assert(env.engine.quickResults[1].reason == "견적 만료")
+    assert(#env.engine.quickResults == 0 and env.engine.message == "견적이 만료됐습니다.")
     watchResults(env)
     env.duration = 4
     assert(env.engine:BuyCandidate())
     env.money = 39
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     assert(env:count("ConfirmCommoditiesPurchase") == 0)
-    assert(env.engine.quickResults[1].reason == "잔액 부족" and env.engine.watch)
+    assert(#env.engine.quickResults == 0 and env.engine.message == "소지한 골드가 부족합니다." and env.engine.watch)
 end
 
 do
@@ -753,7 +780,7 @@ do
     assert(env.engine:BuyCandidate(condition, listing))
     env:advance(8.01)
     assert(env.engine.watch and env.engine.scan and env.engine.watch.remaining == 1)
-    assert(env.engine.quickResults[1].reason == "견적 응답 없음" and env:count("ConfirmCommoditiesPurchase") == 0)
+    assert(#env.engine.quickResults == 0 and env:count("ConfirmCommoditiesPurchase") == 0)
 end
 
 do

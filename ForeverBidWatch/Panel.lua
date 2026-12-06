@@ -539,7 +539,7 @@ local prepare = button(purchase, "구매 확인", 111, 328, -10, function()
     elseif selected then
         local count = quantity:GetNumber()
         if selected.listing and count > selected.available then
-            engine:Update("구매 가능 범위에서 수량을 입력하세요.")
+            engine:UpdatePurchase("구매 가능 범위에서 수량을 입력하세요.")
             return
         end
         engine:Prepare(selected.listing or selected, count)
@@ -577,21 +577,6 @@ local function showPurchase(order, candidate)
     cancel:SetEnabled(not order or (order.stage ~= "buying" and order.stage ~= "discard"))
 end
 
-local function purchaseEntry(result, count, total, state)
-    return { id = result.id, name = result.name, link = result.link, auctionID = result.auctionID,
-        quantity = count, total = total, status = state }
-end
-
-local function historyEntries(order)
-    if order and (order.direct or order.stage == "buying") then
-        local entries = { purchaseEntry(order.result, order.quantity, order.total or order.estimate,
-            order.stage == "buying" and "처리 중" or "견적 대기") }
-        for _, receipt in ipairs(engine.quickResults) do entries[#entries + 1] = receipt end
-        return entries
-    end
-    return engine.quickResults
-end
-
 render = function()
     if not engine or not ForeverBidWatchDB then return end
     local order, busy = engine.order, not not isBusy()
@@ -625,9 +610,13 @@ render = function()
     if not selectionExists then selected = nil end
     showResults(listings, engine.scan and "검색 중…" or "표시할 매물이 없습니다.")
 
-    showList(historyList, historyEntries(order), "아직 구매 결과가 없습니다.", function(row, data)
+    local purchaseNote = engine.purchaseNote
+    historyList.previous:SetShown(not purchaseNote)
+    historyList.next:SetShown(not purchaseNote)
+    historyList.counter:SetShown(not purchaseNote)
+    showList(historyList, purchaseNote and {} or engine.quickResults, purchaseNote or "아직 구매 결과가 없습니다.", function(row, data)
         row.amount:SetText(data.total and price(data.total) or "—")
-        row.count:SetText(tostring(data.quantity))
+        row.count:SetText(data.quantity and tostring(data.quantity) or "—")
         row.selection:Hide()
         row.state:SetText(data.reason or data.status or "")
         if data.status == "완료" then
@@ -637,7 +626,8 @@ render = function()
         end
     end)
     showPurchase(order, candidate)
-    status:SetText((engine.partial and "일부 결과 · " or "") .. (engine.message or ""))
+    local message = engine.message or ""
+    status:SetText(message ~= purchaseNote and ((engine.partial and "일부 결과 · " or "") .. message) or "")
 end
 
 local function hookRequests(names, commodityAction)
@@ -659,7 +649,7 @@ for _, event in ipairs({
     "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
     "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED",
     "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED",
-    "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASED",
+    "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASED", "COMMODITY_PURCHASE_SUCCEEDED",
     "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_PURCHASE_COMPLETED", "AUCTION_HOUSE_SHOW_ERROR",
 }) do
     events:RegisterEvent(event)
