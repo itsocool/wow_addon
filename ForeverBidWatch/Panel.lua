@@ -256,7 +256,7 @@ local function restoreCondition()
 end
 
 local function canSelectResult(data)
-    return data and data.buyable
+    return data and data.buyable and not engine:IsPurchasePending(data.listing or data)
 end
 
 local function selectResult(data)
@@ -643,7 +643,7 @@ end
 local function hookRequests(names, commodityAction)
     for _, name in ipairs(names) do
         if api[name] then
-            hooksecurefunc(api, name, function() engine:ExternalQuery(commodityAction) end)
+            hooksecurefunc(api, name, function() engine:ExternalQuery(commodityAction, name) end)
         end
     end
 end

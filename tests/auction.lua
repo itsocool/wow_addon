@@ -315,6 +315,7 @@ do
     env:advance(0.02)
     assert(env:count("SendSearchQuery") == 2, "A buyable result must still be refreshed after 650 ms")
     assert(env.engine:VisibleResults()[1].unitPrice == 20 and env.engine:BuyCandidate())
+    assert(#env.engine:VisibleResults() == 0 and env.engine.watch, "Immediate purchase must clear the old list without stopping the watch")
     env.commodities = { { unitPrice = 15, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine:VisibleResults()[1].unitPrice == 15 and not env.engine:GetCandidate())
@@ -561,12 +562,12 @@ do
     env.engine:OnEvent("COMMODITY_PURCHASED", 99, 1)
     assert(env.engine.quickResults[1].status == "확인 필요")
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
-    assert(env.engine.quickResults[1].status == "확인 필요")
+    assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == 1)
     assert(env.engine.watch and env.engine.scan and env:count("SendBrowseQuery") == 1)
     assert(env:count("SendSearchQuery") == 3, "A timed-out watch query must be retried")
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine.scan and not env.engine.unanswered)
-    assert(env.engine.watch and #env.engine:VisibleResults() == 1 and not env.engine:BuyCandidate())
+    assert(env.engine.watch and #env.engine:VisibleResults() == 1 and env.engine:GetCandidate().quantity == 1)
     env:advance(1)
     assert(env:count("SendSearchQuery") == 4 and env:count("ConfirmCommoditiesPurchase") == 1)
 end
@@ -581,6 +582,39 @@ do
     env.onCall = nil
     env:advance(1)
     assert(env:count("SendBrowseQuery") == 2)
+end
+
+do
+    local env = watchSetup(3)
+    env.items = { [0] = {
+        { auctionID = 1, buyoutAmount = 10, quantity = 2 },
+        { auctionID = 2, buyoutAmount = 20, quantity = 2 },
+        { auctionID = 3, buyoutAmount = 30, quantity = 1 },
+    } }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine:BuyCandidate())
+    env:advance(8.01)
+    assert(env.engine.quickResults[1].status == "확인 필요" and env.engine.watch.remaining == 3)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", watchedKey)
+    assert(env.engine:GetCandidate().result.auctionID == 3, "Only the unconfirmed listing and reserved quantity should be restricted")
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
+    assert(env.engine.order.result.auctionID == 3 and env.engine.watch.remaining == 1)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 3)
+    assert(env.engine.watch.remaining == 0 and env.engine.quickResults[2].status == "완료")
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env:advance(8.01)
+    env.engine:ExternalQuery(true, "ConfirmCommoditiesPurchase")
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    assert(env.engine.quickResults[1].status == "확인 필요" and not env.engine:BuyCandidate())
 end
 
 do
