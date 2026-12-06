@@ -571,11 +571,11 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     self:Update(message)
 end
 
-local function estimate(tiers, quantity, cap)
+local function estimate(tiers, quantity, budget)
     local total, remaining = 0, quantity
     for _, tier in ipairs(tiers) do
         local wanted = math.min(tier.quantity, remaining)
-        local take = math.min(wanted, math.floor((cap - total) / tier.unitPrice))
+        local take = math.min(wanted, math.floor((budget - total) / tier.unitPrice))
         remaining = remaining - take
         total = total + take * tier.unitPrice
         if remaining == 0 or take < wanted then break end
@@ -588,11 +588,11 @@ function Auction:MaxCommodityQuantity(listing, limit)
     return quantity
 end
 
-local function offerFor(result, condition, remaining, scope)
+function Auction:OfferFor(result, condition, remaining, scope)
     if remaining == 0 or not result.buyable then return end
     if result.commodity and (not scope or scope == true) then
         local wanted = math.min(remaining or result.available, result.available)
-        local total, quantity = estimate(result.tiers, wanted, result.cap)
+        local total, quantity = estimate(result.tiers, wanted, self.money())
         if quantity == 0 then return end
         return { result = result, condition = condition, quantity = quantity, total = total, limit = remaining,
             unitPrice = math.ceil(total / quantity) }
@@ -606,7 +606,7 @@ function Auction:FindCandidate(condition, remaining, scope, listing, attempted)
     for _, result in ipairs(self.results) do
         if (not listing or listing == result) and not self:IsPurchasePending(result) and (not attempted or not attempted[result])
             and result.id == condition.id and result.cap == condition.cap then
-            local candidate = offerFor(result, condition, remaining, scope)
+            local candidate = self:OfferFor(result, condition, remaining, scope)
             if candidate then return candidate end
         end
     end
@@ -669,7 +669,7 @@ function Auction:GetBatchCandidate(conditions)
         if condition and condition.cap == result.cap and not self:IsPurchasePending(result)
             and (not batch or not batch.attempted[result]) then
             local limit = batch and batch.remaining[result.id] or condition.quantity
-            local candidate = offerFor(result, condition, limit)
+            local candidate = self:OfferFor(result, condition, limit)
             if candidate then return candidate end
         end
     end
@@ -809,7 +809,7 @@ function Auction:Quote(unitPrice, total)
             self:CancelQuote("견적이 만료됐습니다.", true, "실패", "견적 만료")
             return
         end
-        if not total or total <= 0 or total > order.estimate or total > order.result.cap or not unitPrice or unitPrice <= 0
+        if not total or total <= 0 or total > order.estimate or not unitPrice or unitPrice <= 0
             or unitPrice > (order.maxUnit or order.result.cap) or (order.total and order.total ~= total) then
             self:CancelQuote("가격 또는 구매 가능 수량이 바뀌었습니다.", true, "실패", "가격·수량 변경")
             return

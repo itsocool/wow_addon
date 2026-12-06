@@ -106,8 +106,8 @@ do
     assert(result.available == 13 and result.unitPrice == 20)
     assert(not env.engine:Prepare(result, 6) and env:count("StartCommoditiesPurchase") == 0)
     assert(env.engine:BuyAll({ condition }))
-    assert(env.engine.order.quantity == 5 and env.engine.order.estimate == 100)
-    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 105)
+    assert(env.engine.order.quantity == 13 and env.engine.order.estimate == 420)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 33, 421)
     assert(env:count("CancelCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
 end
 
@@ -298,11 +298,11 @@ do
 end
 
 local watchedKey = { itemID = 1, itemLevel = 0 }
-local function watchSetup(quantity, keepWatching)
+local function watchSetup(quantity, keepWatching, cap)
     local env = setup()
     env.browse = { { itemKey = watchedKey }, { itemKey = { itemID = 2 } } }
     env.commodities = { { unitPrice = 20, quantity = 5 } }
-    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = 2000, quantity = quantity, keepWatching = keepWatching }))
+    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = cap or 2000, quantity = quantity, keepWatching = keepWatching }))
     return env
 end
 
@@ -311,6 +311,24 @@ local function watchResults(env, event)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     env:advance(1.01)
     env.engine:OnEvent(event or "COMMODITY_SEARCH_RESULTS_UPDATED", event and watchedKey or 1)
+end
+
+do
+    local env = watchSetup(17, false, 100)
+    env.money = 240
+    env.commodities = {
+        { unitPrice = 20, quantity = 100, containsAccountItem = true },
+        { unitPrice = 20, quantity = 15 },
+        { unitPrice = 101, quantity = 20 },
+    }
+    watchResults(env)
+    local candidate = env.engine:GetCandidate()
+    assert(candidate.quantity == 12 and candidate.total == 240, "Instant buy uses the unit cap and available balance")
+    assert(env.engine:BuyCandidate() and env.calls[#env.calls][3] == 12)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 240)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and env.calls[#env.calls][3] == 12)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 12)
+    assert(env.engine.watch.remaining == 5)
 end
 
 do
