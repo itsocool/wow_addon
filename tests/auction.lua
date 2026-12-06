@@ -1,7 +1,11 @@
 local addon = {}
 assert(loadfile("ForeverBidWatch/Auction.lua"))("ForeverBidWatch", addon)
 
+local sounds
+function PlaySoundFile(path) sounds[#sounds + 1] = path end
+
 local function setup()
+    sounds = {}
     local env = { now = 0, timers = {}, calls = {}, ready = true, money = 10000, duration = 4 }
     local api = {}
     for _, name in ipairs({
@@ -102,6 +106,7 @@ do
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local result = env.engine.results[1]
     local matches = env.engine:VisibleResults()
+    assert(#sounds == 0, "Manual searches must be silent")
     assert(#matches == 2 and matches[1].price == 220 and matches[2].price == 200, "Search results must be sorted by unit price")
     assert(result.available == 13 and result.unitPrice == 20)
     assert(not env.engine:Prepare(result, 6) and env:count("StartCommoditiesPurchase") == 0)
@@ -311,6 +316,30 @@ local function watchResults(env, event)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     env:advance(1.01)
     env.engine:OnEvent(event or "COMMODITY_SEARCH_RESULTS_UPDATED", event and watchedKey or 1)
+end
+
+do
+    local env = watchSetup(nil, false, 100)
+    local soundPath = "Interface\\AddOns\\ForeverBidWatch\\CashRegister.ogg"
+    env.commodities = { { unitPrice = 101, quantity = 1 } }
+    watchResults(env)
+    assert(#sounds == 0, "A scan without matches must be silent")
+
+    env:advance(0.66)
+    env.commodities = { { unitPrice = 20, quantity = 2 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(#sounds == 1 and sounds[1] == soundPath, "A new watch result must alert")
+
+    env:advance(0.66)
+    env.commodities[1].quantity = 4
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(#sounds == 1, "An existing row's quantity update must be silent")
+
+    env:advance(0.66)
+    env.commodities[2] = { unitPrice = 30, quantity = 1 }
+    env.commodities[3] = { unitPrice = 40, quantity = 1 }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(#sounds == 2, "Multiple new rows in one scan must trigger one alert")
 end
 
 do

@@ -155,6 +155,7 @@ local function advance(delay)
 end
 function GetMoney() return 100000 end
 function GetTime() return now end
+function PlaySoundFile() end
 C_CurrencyInfo = {
     GetCoinTextureString = function(copper)
         return string.format("|Ttest-coins-%d:12|t", copper)

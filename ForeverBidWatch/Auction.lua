@@ -372,6 +372,7 @@ function Auction:RefreshWatchRows(watch)
 
     local expiry = self.now() + WATCH_RESULT_LIFETIME
     local occurrences = {}
+    local hasNewResult = false
     for _, row in ipairs(rows) do
         local key
         if row.auctionID then
@@ -383,7 +384,11 @@ function Auction:RefreshWatchRows(watch)
             occurrences[priceGroup] = (occurrences[priceGroup] or 0) + 1
             key = priceGroup .. ":" .. occurrences[priceGroup]
         end
+        if not retained[key] then hasNewResult = true end
         retained[key] = { row = row, expiry = expiry }
+    end
+    if hasNewResult then
+        PlaySoundFile("Interface\\AddOns\\ForeverBidWatch\\CashRegister.ogg")
     end
     self.after(WATCH_RESULT_LIFETIME, function()
         if self.watch ~= watch or watch.rows ~= retained then return end
