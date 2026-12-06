@@ -1,0 +1,831 @@
+local _, addon = ...
+
+local Auction = {}
+Auction.__index = Auction
+local REQUEST_INTERVAL = 0.65
+local REQUEST_TIMEOUT = 8
+
+local function keyID(key)
+    return table.concat({ key.itemID, key.itemLevel or 0, key.itemSuffix or 0, key.battlePetSpeciesID or 0 }, ":")
+end
+
+local function buyoutEligible(row, cap)
+    return row and row.auctionID and row.buyoutAmount and row.buyoutAmount > 0 and row.buyoutAmount <= cap
+        and row.quantity and row.quantity > 0 and not row.containsOwnerItem and not row.containsAccountItem
+end
+
+local function cheaper(a, b)
+    if a.price == b.price then return (a.auctionID or a.id) < (b.auctionID or b.id) end
+    return a.price < b.price
+end
+
+function addon.NewAuction(api, after, money, changed, sorts, now)
+    return setmetatable({
+        api = api, after = after, money = money, changed = changed, sorts = sorts or {}, now = now or GetTime,
+        results = {}, quickResults = {},
+    }, Auction)
+end
+
+function Auction:Update(message)
+    if message then self.message = message end
+    self.changed()
+end
+
+function Auction:Call(method, ...)
+    local internal = self.internal
+    self.internal = true
+    local ok, err = pcall(self.api[method], ...)
+    self.internal = internal
+    if not ok then geterrorhandler()(err) end
+    return ok
+end
+
+function Auction:CallFromClick(method, ...)
+    local previous = self.internal
+    local call = { method = method }
+    self.internal = call
+    self.after(0, function()
+        if self.internal == call then self.internal = previous end
+    end)
+    -- Protected auction calls must inherit the hardware event from the button.
+    self.api[method](...)
+    self.internal = previous
+end
+
+function Auction:Open()
+    if self.open then return false end
+    self.open = true
+    self:Update(self.uncertain and "이전 구매 결과를 확인하려면 우편함을 확인하세요."
+        or "구매 조건을 선택하고 감시를 시작하세요.")
+    return true
+end
+
+function Auction:Close()
+    local order = self.order
+    self.open, self.scan, self.watch, self.partial, self.unanswered = nil, nil, nil, nil, nil
+    self.results = {}
+    self.manualResults, self.batch = nil, nil
+    if order and order.stage == "buying" then
+        self:FinishOrder("경매장을 닫기 전에 구매 결과를 받지 못했습니다. 우편함을 확인하세요.")
+        return
+    end
+    self.order = nil
+    if order and order.result.commodity and order.stage == "quoted" then
+        self:Call("CancelCommoditiesPurchase")
+    end
+    self:Update()
+end
+
+function Auction:FinishScan(message, partial)
+    local scan = self.scan
+    if not scan then return end
+    self.scan = nil
+    self.partial = partial
+    table.sort(self.results, cheaper)
+    if scan.watched then
+        if not partial then self:OfferCandidate() end
+        local watch = self.watch
+        if watch.candidate then
+            message = "구매할 매물을 찾았습니다."
+        elseif watch.scope and not partial and not watch.condition.keepWatching then
+            self.watch = nil
+            message = "처음 확인한 범위에서 더 구매할 수 있는 매물이 없습니다."
+        else
+            if not partial then watch.scope, watch.remaining = nil, watch.condition.quantity end
+            self:Scan({ watch.condition }, false, true)
+            message = partial and "전체 결과를 받지 못해 다시 조회합니다." or "상한가 이하 매물을 감시 중입니다."
+        end
+    end
+    self:Update(message)
+end
+
+function Auction:AbortScan(message)
+    local scan = self.scan
+    if not scan then return end
+    if scan.job and scan.job.sent then
+        self.unanswered = scan.job
+        message = message .. " 응답 대기가 계속되면 경매장을 다시 여세요."
+    end
+    if scan.watched then self.watch = nil end
+    scan.watched = nil
+    self:FinishScan(message, true)
+end
+
+function Auction:Stop()
+    local watch, batch = self.watch, self.batch
+    local resumeWatch = self.order and self.order.resumeWatch
+    self.watch = nil
+    if self.order then self.order.resumeWatch = nil end
+    if batch then self.batch, self.manualResults = nil, nil end
+    if self.scan then
+        self:AbortScan("조회를 중지했습니다.")
+    elseif self.order and self.order.stage ~= "buying" then
+        self:Cancel()
+    elseif watch or batch or resumeWatch then
+        self:Update("조회를 중지했습니다.")
+    end
+end
+
+function Auction:Request(scan, job, method, ...)
+    local args = { ... }
+    scan.job = job
+    job.sent = false
+    job.adding = method:match("^RequestMore") ~= nil
+    job.request = {}
+    local request = job.request
+    local function current()
+        return self.scan == scan and scan.job == job and job.request == request
+    end
+    local function timeout()
+        if current() then
+            if not scan.watched and job.snapshot then job.snapshot() end
+            self:AbortScan("경매장 응답 시간이 초과됐습니다.")
+        end
+    end
+    local function send()
+        if not current() then return end
+        local ready = self.api.IsThrottledMessageSystemReady()
+        local now = self.now()
+        local delay = ready and ((self.nextRequestAt or 0) - now) or REQUEST_INTERVAL
+        if delay > 0 then
+            self.after(math.min(delay, REQUEST_INTERVAL), send)
+            return
+        end
+        job.sent = true
+        self.nextRequestAt = now + REQUEST_INTERVAL
+        self.sendingSearch = job
+        local sent = self:Call(method, unpack(args))
+        self.sendingSearch = nil
+        if not sent and current() then
+            job.sent = false
+            self:AbortScan("경매장 요청에 실패했습니다. 다시 시도하세요.")
+            return
+        end
+        if scan.watched then self.after(REQUEST_TIMEOUT, timeout) end
+    end
+    if not scan.watched then self.after(REQUEST_TIMEOUT, timeout) end
+    self.after(REQUEST_INTERVAL, send)
+end
+
+function Auction:NextWatch(scan)
+    scan.index = scan.index + 1
+    local watch = scan.watches[scan.index]
+    if not watch then
+        local message = #self.results > 0 and "검색 완료" or "상한가 이하 매물이 없습니다."
+        self:FinishScan(message, scan.partial)
+        return
+    end
+    scan.watch, scan.keys, scan.keyIndex = watch, {}, 0
+    local commodityKey = scan.watched and self.watch.commodityKey
+    if commodityKey then
+        scan.keys[1] = commodityKey
+        self:NextKey(scan)
+        return
+    end
+    local job = { kind = "browse" }
+    self:Request(scan, job, "SendBrowseQuery", self:BrowseQuery(watch.name))
+end
+
+function Auction:NextKey(scan)
+    scan.keyIndex = scan.keyIndex + 1
+    local key = scan.keys[scan.keyIndex]
+    if not key then
+        self:NextWatch(scan)
+        return
+    end
+    self:Request(scan, { kind = "detail", key = key }, "SendSearchQuery", key, self.sorts, true)
+end
+
+function Auction:Scan(watches, missing, watched)
+    if not self.open or self.scan or self.order or self.unanswered or (self.watch and not watched) then return false end
+    self.results, self.partial, self.batch = {}, nil, nil
+    self.manualResults = not watched
+    if #watches == 0 then
+        self.partial = missing
+        self:Update(missing and "품목 정보를 불러오는 중입니다. 잠시 후 새로고침하세요." or "관심 품목을 등록하세요.")
+        return false
+    end
+    self.scan = { watches = watches, index = 0, partial = missing, seenAuctions = {}, watched = watched }
+    self:NextWatch(self.scan)
+    if not watched then self:Update("관심 품목 검색 중…") end
+    return true
+end
+
+function Auction:StartWatch(condition, message, remaining)
+    if not condition or not self.open or self.scan or self.order or self.watch or self.unanswered or self.uncertain then
+        return false
+    end
+    self.watch = { condition = condition, remaining = remaining or condition.quantity }
+    self:Scan({ condition }, false, true)
+    self:Update(message or "선택한 품목을 감시 중입니다.")
+    return true
+end
+
+function Auction:BrowseQuery(name)
+    return { searchString = name, sorts = self.sorts, filters = {}, itemClassFilters = {} }
+end
+
+function Auction:FindItems(query, callback)
+    if not self.open or self.watch or self.scan or self.order or self.unanswered then return false end
+    self.scan = { foundItems = callback, query = query }
+    local job = { kind = "browse" }
+    if query then
+        self:Request(self.scan, job, "SendBrowseQuery", self:BrowseQuery(query))
+    else
+        self:Request(self.scan, job, "SearchForFavorites", self.sorts)
+    end
+    self:Update(query and "아이템 이름을 검색 중입니다." or "경매장 즐겨찾기를 불러오는 중입니다.")
+    return true
+end
+
+function Auction:BrowseResults(scan, job)
+    local rows = self.api.GetBrowseResults()
+    local full = self.api.HasFullBrowseResults()
+    if not full and #rows > (job.pageSize or -1) then
+        job.pageSize = #rows
+        self:Request(scan, job, "RequestMoreBrowseResults")
+        return
+    end
+    if not full then scan.partial = true end
+    local seen = {}
+    if scan.foundItems then
+        local keys = {}
+        for _, row in ipairs(rows) do
+            local key = row.itemKey
+            if (key.battlePetSpeciesID or 0) == 0 and not seen[key.itemID]
+                and (scan.query or self.api.IsFavoriteItem(key)) then
+                keys[#keys + 1], seen[key.itemID] = key, true
+            end
+        end
+        self.scan = nil
+        self:Update()
+        scan.foundItems(keys)
+        return
+    end
+    for _, row in ipairs(rows) do
+        local key = row.itemKey
+        if key.itemID == scan.watch.id and (key.battlePetSpeciesID or 0) == 0 then
+            local signature = keyID(key)
+            if not seen[signature] then
+                seen[signature] = true
+                scan.keys[#scan.keys + 1] = key
+            end
+        end
+    end
+    self:NextKey(scan)
+end
+
+function Auction:CommodityRows(id, cap)
+    local rows, available = {}, 0
+    for index = 1, self.api.GetNumCommoditySearchResults(id) do
+        local row = self.api.GetCommoditySearchResultInfo(id, index)
+        if row and row.unitPrice > 0 and not row.containsAccountItem then
+            local owned = row.numOwnerItems or (row.containsOwnerItem and row.quantity or 0)
+            local quantity = row.quantity - owned
+            if quantity > 0 and row.unitPrice * quantity <= cap then
+                rows[#rows + 1] = { unitPrice = row.unitPrice, quantity = quantity }
+                available = available + quantity
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.unitPrice < b.unitPrice end)
+    return rows, available
+end
+
+function Auction:DetailResults(scan, job, commodity)
+    local api, watch, key = self.api, scan.watch, job.key
+    local full, count, nextPage, argument
+    if commodity then
+        argument, nextPage = watch.id, "RequestMoreCommoditySearchResults"
+        full = api.HasFullCommoditySearchResults(argument)
+        count = api.GetNumCommoditySearchResults(argument)
+    else
+        argument, nextPage = key, "RequestMoreItemSearchResults"
+        full = api.HasFullItemSearchResults(argument)
+        count = api.GetNumItemSearchResults(argument)
+    end
+    job.snapshot = function()
+        if commodity then
+            local tiers, available = self:CommodityRows(watch.id, watch.cap)
+            if available > 0 then
+                self.results[#self.results + 1] = {
+                    commodity = true, id = watch.id, name = watch.name, cap = watch.cap,
+                    tiers = tiers, available = available, unitPrice = tiers[1].unitPrice, price = tiers[1].unitPrice,
+                }
+            end
+        else
+            for index = 1, api.GetNumItemSearchResults(key) do
+                local row = api.GetItemSearchResultInfo(key, index)
+                if buyoutEligible(row, watch.cap) and not scan.seenAuctions[row.auctionID] then
+                    scan.seenAuctions[row.auctionID] = true
+                    self.results[#self.results + 1] = {
+                        id = watch.id, key = key, name = watch.name, cap = watch.cap, link = row.itemLink,
+                        auctionID = row.auctionID, quantity = row.quantity, price = row.buyoutAmount,
+                    }
+                end
+            end
+        end
+    end
+    if not full and count > (job.pageSize or -1) then
+        job.pageSize = count
+        self:Request(scan, job, nextPage, argument)
+        return
+    end
+    if not full then scan.partial = true end
+    job.snapshot()
+    if commodity then
+        if scan.watched and full then self.watch.commodityKey = key end
+        scan.keyIndex = #scan.keys
+    end
+    self:NextKey(scan)
+end
+
+function Auction:ExternalQuery(commodityAction)
+    if self.internal or not self.open then return end
+    local batch = self.batch
+    if batch then self.batch, self.manualResults = nil, nil end
+    if self.scan then
+        self:AbortScan("다른 경매장 작업으로 조회를 중지했습니다.")
+    elseif self.watch then
+        self.watch = nil
+        self:Update("다른 경매장 작업으로 구매 감시를 중지했습니다.")
+    end
+    if not self.order then
+        if batch then self:Update("다른 경매장 작업으로 전체 구매를 중지했습니다.") end
+        return
+    end
+    self.order.resumeWatch = nil
+    if self.order.stage == "buying" then
+        if commodityAction then self:FinishOrder("다른 거래가 시작되어 구매 결과를 확인할 수 없습니다.", true) end
+        return
+    end
+    if commodityAction then
+        -- Another caller now owns the global quote. Do not cancel its request.
+        self:FinishOrder("다른 경매장 작업으로 구매 확인을 종료했습니다.", false)
+    elseif self.order.stage == "waiting" then
+        self.order.stage = "discard"
+        self:Update("대기 중인 견적을 취소합니다…")
+    else
+        self:Cancel()
+    end
+end
+
+function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
+    local order = self.order
+    if not order then return end
+    self.order = nil
+    if order.stage == "buying" and not outcome then
+        outcome = "확인 필요"
+        self.uncertain = order
+    end
+    if outcome and (order.direct or order.stage == "buying") then
+        local result = order.result
+        local total = order.total or order.estimate
+        if confirmed and confirmed < order.quantity then total = nil end
+        local receipt = {
+            id = result.id, name = result.name, link = result.link, quantity = confirmed or order.quantity,
+            total = total, status = outcome, message = message, reason = reason,
+        }
+        order.receipt = receipt
+        table.insert(self.quickResults, 1, receipt)
+    end
+    if invalidate then
+        for index = #self.results, 1, -1 do
+            if self.results[index] == order.result then table.remove(self.results, index) end
+        end
+    end
+    if confirmed and order.batch and self.batch == order.batch and order.limit then
+        order.batch.remaining[order.result.id] = order.limit - confirmed
+    end
+    local watch = order.watch
+    if watch and self.watch == watch then
+        watch.candidate = nil
+        if confirmed then
+            watch.remaining = watch.remaining - confirmed
+            if type(watch.scope) == "table" then watch.scope[order.result.auctionID] = nil end
+        end
+        local exhausted = watch.remaining == 0
+        if outcome == "확인 필요" or ((exhausted or order.outOfMoney) and not watch.condition.keepWatching) then
+            self.watch = nil
+            if exhausted then message = "목표 수량을 구매했습니다." end
+        else
+            if exhausted then
+                watch.scope, watch.remaining = nil, watch.condition.quantity
+                message = "목표 수량을 구매했습니다. 다음 매물을 감시 중입니다."
+            end
+            self:Scan({ watch.condition }, false, true)
+        end
+    elseif order.resumeWatch and (outcome == "완료" or outcome == "실패")
+        and (not order.batch or (self.batch == order.batch and not self:GetBatchCandidate(order.batch.conditions))) then
+        local remaining = order.limit
+        if order.batch then
+            remaining = order.batch.remaining[order.result.id] or remaining
+        elseif remaining and confirmed then
+            remaining = remaining - confirmed
+        end
+        if remaining == 0 then remaining = nil end
+        if self:StartWatch(order.resumeWatch, message .. " 다음 매물을 감시합니다.", remaining) then return end
+    end
+    self:Update(message)
+end
+
+local function estimate(tiers, quantity, cap)
+    local total, remaining = 0, quantity
+    for _, tier in ipairs(tiers) do
+        local wanted = math.min(tier.quantity, remaining)
+        local take = math.min(wanted, math.floor((cap - total) / tier.unitPrice))
+        remaining = remaining - take
+        total = total + take * tier.unitPrice
+        if remaining == 0 or take < wanted then break end
+    end
+    return total, quantity - remaining
+end
+
+function Auction:MaxCommodityQuantity(result)
+    local _, quantity = estimate(result.tiers, result.available, result.cap)
+    return quantity
+end
+
+local function offerFor(result, condition, remaining, scope)
+    if remaining == 0 then return end
+    if result.commodity and (not scope or scope == true) then
+        local wanted = math.min(remaining or result.available, result.available)
+        local total, quantity = estimate(result.tiers, wanted, result.cap)
+        if quantity == 0 then return end
+        return { result = result, condition = condition, quantity = quantity, total = total, limit = remaining,
+            unitPrice = math.ceil(total / quantity) }
+    elseif not result.commodity and (not remaining or result.quantity <= remaining)
+        and (not scope or type(scope) == "table" and scope[result.auctionID]) then
+        return { result = result, condition = condition, quantity = result.quantity, total = result.price, limit = remaining }
+    end
+end
+
+function Auction:FindCandidate(condition, remaining, scope, listing, attempted)
+    for _, result in ipairs(self.results) do
+        if (not listing or listing == result) and (not attempted or not attempted[result])
+            and result.id == condition.id and result.cap == condition.cap then
+            local candidate = offerFor(result, condition, remaining, scope)
+            if candidate then return candidate end
+        end
+    end
+end
+
+function Auction:OfferCandidate()
+    local watch = self.watch
+    if not watch.scope and not watch.condition.quantity and #self.results > 0 then
+        watch.remaining, watch.scope = 0, {}
+        for _, result in ipairs(self.results) do
+            if result.commodity then
+                watch.remaining, watch.scope = result.available, true
+                break
+            end
+            watch.remaining = watch.remaining + result.quantity
+            watch.scope[result.auctionID] = true
+        end
+    end
+    watch.candidate = self:FindCandidate(watch.condition, watch.remaining, watch.scope)
+end
+
+function Auction:CanBuy()
+    return self.open and not (self.scan or self.order or self.uncertain or self.unanswered)
+end
+
+function Auction:GetCandidate(condition, listing)
+    if not self:CanBuy() then return end
+    local watch = self.watch
+    if watch then
+        if not listing or not watch.candidate or listing == watch.candidate.result then return watch.candidate end
+        return self:FindCandidate(watch.condition, watch.remaining, watch.scope, listing)
+    end
+    if condition and self.manualResults and not self.partial then
+        local batch = self.batch
+        local limit = batch and batch.remaining[condition.id] or condition.quantity
+        return self:FindCandidate(condition, limit, nil, listing, batch and batch.attempted)
+    end
+end
+
+function Auction:GetBatchCandidate(conditions)
+    if not self:CanBuy() then return end
+    if self.watch then return self.watch.candidate end
+    if not self.manualResults or self.partial then return end
+
+    local byID, batch = {}, self.batch
+    for _, condition in ipairs(conditions) do byID[condition.id] = condition end
+    for _, result in ipairs(self.results) do
+        local condition = byID[result.id]
+        if condition and condition.cap == result.cap and (not batch or not batch.attempted[result]) then
+            local limit = batch and batch.remaining[result.id] or condition.quantity
+            local candidate = offerFor(result, condition, limit)
+            if candidate then return candidate end
+        end
+    end
+end
+
+function Auction:BuyAll(conditions)
+    local candidate = self:GetBatchCandidate(conditions)
+    if not candidate then return false end
+    if not self.watch and not self.batch then
+        self.batch = { conditions = conditions, remaining = {}, attempted = {} }
+    end
+    return self:BuyOffer(candidate)
+end
+
+function Auction:BuyCandidate(condition, listing)
+    return self:BuyOffer(self:GetCandidate(condition, listing))
+end
+
+function Auction:BuyOffer(candidate)
+    if not candidate then return false end
+    if self.watch then self.watch.candidate = candidate end
+    if not self:Prepare(candidate.result, candidate.quantity, candidate) then return false end
+    if candidate.result.commodity then return true end
+    return self:Confirm()
+end
+
+function Auction:Prepare(result, quantity, candidate)
+    if not self.open or self.scan or self.order then return false end
+    if self.uncertain then
+        self:Update("이전 구매 결과를 확인하려면 우편함을 확인하세요.")
+        return false
+    end
+    if self.watch and (not candidate or candidate ~= self.watch.candidate) then return false end
+    local found = false
+    for _, row in ipairs(self.results) do
+        if row == result then
+            found = true
+            break
+        end
+    end
+    if not found then return false end
+    if not self.api.IsThrottledMessageSystemReady() then
+        self:Update("경매장이 처리 중입니다. 잠시 후 다시 눌러 주세요.")
+        return false
+    end
+    local direct = candidate ~= nil
+    local order = { result = result, stage = "quoted", quantity = result.quantity, total = result.price,
+        direct = direct, watch = self.watch }
+    if direct and not order.watch then
+        local condition = candidate.condition
+        order.resumeWatch = { id = result.id, name = result.name, cap = condition.cap,
+            quantity = condition.quantity, keepWatching = condition.keepWatching }
+        order.limit = candidate.limit
+    end
+    if result.commodity then
+        if not quantity or quantity < 1 or quantity > result.available or quantity % 1 ~= 0 then
+            self:Update("구매 가능 범위에서 수량을 입력하세요.")
+            return false
+        end
+        order.stage, order.quantity, order.total = "waiting", quantity, nil
+        if direct then
+            order.estimate, order.maxUnit = candidate.total, candidate.unitPrice
+        else
+            local total, affordable = estimate(result.tiers, quantity, result.cap)
+            if affordable < quantity then
+                self:Update("즉시구매 총액이 상한가를 초과합니다.")
+                return false
+            end
+            order.estimate = total
+        end
+    end
+    if direct and self.batch then
+        order.batch = self.batch
+        self.batch.attempted[result] = true
+    end
+    if (order.estimate or order.total) > self.money() then
+        if direct then
+            self.order, order.outOfMoney = order, true
+            self:FinishOrder("소지한 골드가 부족합니다.", false, "실패", nil, "잔액 부족")
+            return false
+        end
+        self:Update("소지한 골드가 부족합니다.")
+        return false
+    end
+    self.order = order
+    if result.commodity then
+        self.after(REQUEST_TIMEOUT, function()
+            if self.order == order and (order.stage == "waiting" or order.stage == "discard") then
+                self:CancelQuote("견적 응답이 지연됐습니다.", true, "실패", "견적 응답 없음")
+            end
+        end)
+        -- The native buy frame also supplies the unit price displayed to the player.
+        local roundUnitPrice = AuctionHouseUtil and AuctionHouseUtil.SanitizeAuctionHousePrice or math.ceil
+        self:CallFromClick("StartCommoditiesPurchase", result.id, quantity, roundUnitPrice(order.estimate / quantity))
+        if self.order == order and order.stage == "waiting" then self:Update("서버 견적을 기다리는 중…") end
+    elseif not direct then
+        self:Update("매물과 총액을 확인한 뒤 구매를 확정하세요.")
+    end
+    return true
+end
+
+function Auction:CancelQuote(message, invalidate, outcome, reason)
+    self:FinishOrder(message, invalidate, outcome, nil, reason)
+    if self.open then self:Call("CancelCommoditiesPurchase") end
+end
+
+function Auction:Cancel()
+    local order = self.order
+    if not order or order.stage == "buying" or order.stage == "discard" then return end
+    if order.stage == "waiting" then
+        order.stage = "discard"
+        self:Update("대기 중인 견적을 취소합니다…")
+    elseif order.result.commodity then
+        self:CancelQuote("구매를 취소했습니다.")
+    else
+        self:FinishOrder("구매를 취소했습니다.")
+    end
+end
+
+function Auction:Quote(unitPrice, total)
+    local order = self.order
+    if not order or not order.result.commodity then return end
+    if order.stage == "discard" then
+        self:CancelQuote("구매를 취소했습니다.")
+    elseif order.stage == "buying" then
+        if total and (total ~= order.total or unitPrice > (order.maxUnit or order.result.cap)) then
+            order.priceChanged = true
+            self:Update("구매 요청 후 가격이 바뀌어 서버 응답을 기다리는 중입니다.")
+        end
+    elseif order.stage == "waiting" or order.stage == "quoted" then
+        local duration = self.api.GetQuoteDurationRemaining()
+        if duration <= 0 then
+            self:CancelQuote("견적이 만료됐습니다.", true, "실패", "견적 만료")
+            return
+        end
+        if not total or total <= 0 or total > order.estimate or total > order.result.cap or not unitPrice or unitPrice <= 0
+            or unitPrice > (order.maxUnit or order.result.cap) or (order.total and order.total ~= total) then
+            self:CancelQuote("가격 또는 구매 가능 수량이 바뀌었습니다.", true, "실패", "가격·수량 변경")
+            return
+        end
+        if order.stage == "quoted" then return end
+        order.stage, order.total = "quoted", total
+        if order.direct then
+            self:Confirm()
+            return
+        end
+        self:Update("서버 견적을 확인한 뒤 구매를 확정하세요.")
+        self.after(duration, function()
+            if self.order == order and order.stage == "quoted" then
+                self:CancelQuote("견적이 만료됐습니다. 새로고침하세요.", true)
+            end
+        end)
+    end
+end
+
+function Auction:Confirm()
+    local order = self.order
+    if not self.open or not order or order.stage ~= "quoted" then return false end
+    local result, api = order.result, self.api
+    if result.commodity then
+        if api.GetQuoteDurationRemaining() <= 0 then
+            self:CancelQuote("견적이 만료됐습니다.", true, "실패", "견적 만료")
+            return false
+        end
+    else
+        local latest
+        for index = 1, api.GetNumItemSearchResults(result.key) do
+            local row = api.GetItemSearchResultInfo(result.key, index)
+            if row and row.auctionID == result.auctionID then
+                latest = row
+                break
+            end
+        end
+        if not buyoutEligible(latest, result.cap) or latest.buyoutAmount ~= result.price
+            or latest.quantity ~= result.quantity then
+            self:FinishOrder("가격이나 수량이 바뀌었거나 매물이 이미 판매됐습니다.", true, "실패", nil, "매물 변경")
+            return false
+        end
+    end
+    if order.total > self.money() then
+        if order.direct then
+            order.outOfMoney = true
+            if result.commodity then
+                self:CancelQuote("소지한 골드가 부족합니다.", false, "실패", "잔액 부족")
+            else
+                self:FinishOrder("소지한 골드가 부족합니다.", false, "실패", nil, "잔액 부족")
+            end
+            return false
+        end
+        self:Update("소지한 골드가 부족합니다.")
+        return false
+    end
+    -- The commodity confirmation consumes the quote from the click that already passed the throttle check.
+    if not (order.direct and result.commodity) and not api.IsThrottledMessageSystemReady() then
+        if order.direct then self:FinishOrder("경매장이 처리 중입니다. 다시 시도하세요.", false, "실패") end
+        self:Update("경매장이 처리 중입니다. 잠시 후 다시 눌러 주세요.")
+        return false
+    end
+    order.stage = "buying"
+    self.after(REQUEST_TIMEOUT, function()
+        if self.order == order then
+            local message = order.priceChanged and "구매 요청 후 가격이 바뀌어 결과를 확인하지 못했습니다."
+                or "구매 응답을 확인하지 못했습니다."
+            self:FinishOrder(message .. " 우편함을 확인하세요.", true)
+        end
+    end)
+    if result.commodity then
+        if not self:Call("ConfirmCommoditiesPurchase", result.id, order.quantity) then
+            self:FinishOrder("구매 요청에 실패했습니다. 새로고침하세요.", true, "실패")
+            return false
+        end
+    else
+        self:CallFromClick("PlaceBid", result.auctionID, result.price)
+    end
+    if self.order == order then self:Update("구매 결과를 기다리는 중…") end
+    return true
+end
+
+local function searchResponse(job, event, value)
+    if job.kind == "browse" then
+        if event == "AUCTION_HOUSE_BROWSE_FAILURE" then return "failure" end
+        if event == (job.adding and "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" or "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") then
+            return "browse"
+        end
+    elseif event == (job.adding and "COMMODITY_SEARCH_RESULTS_ADDED" or "COMMODITY_SEARCH_RESULTS_UPDATED")
+        and value == job.key.itemID then
+        return "commodity"
+    elseif event == (job.adding and "ITEM_SEARCH_RESULTS_ADDED" or "ITEM_SEARCH_RESULTS_UPDATED")
+        and value and keyID(value) == keyID(job.key) then
+        return "item"
+    end
+end
+
+local function purchasedQuantity(order, event, value, quantity)
+    if not order.result.commodity and event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and value == order.result.auctionID then
+        return order.quantity
+    elseif order.result.commodity and event == "COMMODITY_PURCHASED" and value == order.result.id
+        and type(quantity) == "number" and quantity > 0 and quantity <= order.quantity and quantity % 1 == 0 then
+        return quantity
+    end
+end
+
+local function purchaseError(value)
+    local errors = Enum and Enum.AuctionHouseError
+    if errors and value then
+        if value == errors.NotEnoughMoney then return "소지한 골드가 부족합니다.", "잔액 부족" end
+        if value == errors.ItemNotFound then return "매물이 이미 판매됐습니다.", "매물 변경" end
+    end
+    local message = value and AuctionHouseUtil and AuctionHouseUtil.GetErrorText(value)
+    return message and message ~= "" and message or "경매장이 구매를 거절했습니다."
+end
+
+function Auction:OnEvent(event, value, other)
+    local uncertain = self.uncertain
+    -- Only the auction ID identifies the original transaction after it has timed out.
+    local lateQuantity = uncertain and not uncertain.result.commodity and purchasedQuantity(uncertain, event, value, other)
+    if lateQuantity then
+        local receipt = uncertain.receipt
+        receipt.quantity, receipt.status, receipt.message = lateQuantity, "완료", "지연된 구매 완료 응답을 받았습니다."
+        self.uncertain = nil
+        self:Update(receipt.message)
+        return
+    end
+    if self.unanswered and searchResponse(self.unanswered, event, value) then
+        self.unanswered = nil
+        self:Update("이전 조회가 끝났습니다.")
+        return
+    end
+    local scan = self.scan
+    local job = scan and scan.job
+    if job and job.sent then
+        if event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" and self.sendingSearch == job then
+            job.sent = false
+            self:AbortScan("경매장이 조회를 처리하지 못했습니다. 다시 시도하세요.")
+            return
+        end
+        local response = searchResponse(job, event, value)
+        if response then
+            job.sent = false
+            if response == "browse" then
+                self:BrowseResults(scan, job)
+            elseif response == "failure" then
+                self:AbortScan("경매장이 조회를 거절했습니다.")
+            else
+                self:DetailResults(scan, job, response == "commodity")
+            end
+        end
+    end
+
+    local order = self.order
+    if not order then return end
+    if event == "COMMODITY_PRICE_UPDATED" then
+        self:Quote(value, other)
+    elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" and order.stage == "waiting"
+        and type(self.internal) == "table" and self.internal.method == "StartCommoditiesPurchase" then
+        self:FinishOrder("경매장이 견적 요청을 처리하지 못했습니다.", true, "실패", nil, "견적 요청 거절")
+    elseif event == "COMMODITY_PRICE_UNAVAILABLE" and order.result.commodity and order.stage ~= "buying" then
+        if order.stage == "discard" then
+            self:FinishOrder("구매를 취소했습니다.")
+        else
+            self:FinishOrder("서버가 견적을 제공하지 못했습니다.", true, "실패", nil, "견적 불가")
+        end
+    elseif order.stage == "buying" then
+        local quantity = purchasedQuantity(order, event, value, other)
+        if quantity then
+            self:FinishOrder("구매 완료", true, "완료", quantity)
+        elseif event == "AUCTION_HOUSE_SHOW_ERROR" or (event == "COMMODITY_PURCHASE_FAILED" and order.result.commodity) then
+            local message, reason = purchaseError(value)
+            order.outOfMoney = reason == "잔액 부족"
+            self:FinishOrder(message, true, "실패", nil, reason)
+        end
+    end
+end

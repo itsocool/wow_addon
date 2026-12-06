@@ -1,0 +1,25 @@
+## Interface: 16001
+## Title: ForeverBidWatch
+## IconTexture: Interface\AddOns\ForeverBidWatch\Icon.png
+## Notes: Watch prices and confirm auction purchases in WoW: Forever.
+## Notes-koKR: 관심 품목의 경매장 가격을 검색하고 구매를 확인합니다.
+## Category: Auctions
+## Category-enUS: Auctions
+## Category-deDE: Auktionen
+## Category-esES: Subastas
+## Category-esMX: Subastas
+## Category-frFR: Ventes
+## Category-itIT: Aste
+## Category-koKR: 경매
+## Category-ptBR: Leilões
+## Category-ruRU: Лоты
+## Category-zhCN: 拍卖
+## Category-zhTW: 拍賣
+## Version: 1.60.1.1
+## SavedVariables: ForeverBidWatchDB
+
+Libs\LibStub.lua
+Libs\LibAHTab.lua
+AddonList.lua
+Auction.lua
+Panel.lua

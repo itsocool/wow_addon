@@ -1,0 +1,683 @@
+local addon = {}
+assert(loadfile("ForeverBidWatch/Auction.lua"))("ForeverBidWatch", addon)
+
+local function setup()
+    local env = { now = 0, timers = {}, calls = {}, ready = true, money = 10000, duration = 4 }
+    local api = {}
+    for _, name in ipairs({
+        "SendBrowseQuery", "SendSearchQuery", "StartCommoditiesPurchase",
+        "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "PlaceBid",
+        "RequestMoreBrowseResults", "RequestMoreCommoditySearchResults", "RequestMoreItemSearchResults", "SearchForFavorites",
+    }) do
+        api[name] = function(...)
+            if name == "SendBrowseQuery" then
+                local query = ...
+                assert(type(query.filters) == "table" and type(query.itemClassFilters) == "table")
+            end
+            local call = { name, ... }
+            call.at = env.now
+            env.calls[#env.calls + 1] = call
+            if env.onCall then env.onCall(name) end
+        end
+    end
+    function api.IsThrottledMessageSystemReady()
+        env.checks = (env.checks or 0) + 1
+        return env.ready
+    end
+    function api.IsFavoriteItem(key) return key.itemID == 1 end
+    function api.GetBrowseResults() return env.browse or {} end
+    function api.HasFullBrowseResults() return not env.partial end
+    function api.HasFullCommoditySearchResults() return not env.partial end
+    function api.HasFullItemSearchResults() return not env.partial end
+    function api.GetNumCommoditySearchResults() return #(env.commodities or {}) end
+    function api.GetCommoditySearchResultInfo(_, index) return env.commodities[index] end
+    function api.GetNumItemSearchResults(key) return #(env.items[key.itemLevel] or {}) end
+    function api.GetItemSearchResultInfo(key, index) return env.items[key.itemLevel][index] end
+    function api.GetQuoteDurationRemaining() return env.duration end
+
+    local function after(delay, callback)
+        env.timers[#env.timers + 1] = { at = env.now + delay, callback = callback }
+    end
+
+    function env:advance(delay)
+        local deadline = self.now + delay
+        while true do
+            table.sort(self.timers, function(a, b) return a.at < b.at end)
+            local timer = self.timers[1]
+            if not timer or timer.at > deadline then break end
+            table.remove(self.timers, 1)
+            self.now = timer.at
+            timer.callback()
+        end
+        self.now = deadline
+    end
+
+    function env:count(name)
+        local count = 0
+        for _, call in ipairs(self.calls) do
+            if call[1] == name then count = count + 1 end
+        end
+        return count
+    end
+
+    env.engine = addon.NewAuction(api, after, function() return env.money end, function() end,
+        nil, function() return env.now end)
+    env.engine:Open()
+    return env
+end
+
+local function commoditySearch(env)
+    local key = { itemID = 1, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+    env.browse = { { itemKey = key } }
+    env.commodities = {
+        { unitPrice = 101, quantity = 100, numOwnerItems = 0 },
+        { unitPrice = 80, quantity = 3, numOwnerItems = 1 },
+        { unitPrice = 100, quantity = 5, numOwnerItems = 0 },
+        { unitPrice = 10, quantity = 4, containsAccountItem = true, numOwnerItems = 0 },
+    }
+    assert(env.engine:Scan({ { id = 1, name = "Ore", cap = 660 } }))
+    env:advance(1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 99)
+    assert(env.engine.scan)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(not env.engine.scan)
+    return env.engine.results[1]
+end
+
+do
+    local env = setup()
+    local condition = { id = 1, name = "Ore", cap = 100 }
+    env.browse = { { itemKey = { itemID = 1 } } }
+    env.commodities = {
+        { unitPrice = 10, quantity = 11 },
+        { unitPrice = 20, quantity = 4 },
+        { unitPrice = 40, quantity = 2 },
+    }
+    assert(env.engine:Scan({ condition }))
+    env:advance(1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    local result = env.engine.results[1]
+    assert(result.available == 6 and result.unitPrice == 20, "A bundle above the total cap was included")
+    assert(not env.engine:Prepare(result, 5) and env:count("StartCommoditiesPurchase") == 0)
+    assert(env.engine:BuyAll({ condition }))
+    assert(env.engine.order.quantity == 4 and env.engine.order.estimate == 80)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 26, 104)
+    assert(env:count("CancelCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(result.available == 7 and result.unitPrice == 80)
+    assert(not env.engine:Prepare(result, 8))
+    assert(env.engine:Prepare(result, 4))
+    assert(env.engine.order.estimate == 360)
+    assert(env:count("StartCommoditiesPurchase") == 1)
+    assert(not env.engine:Confirm())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 90, 360)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+    assert(env.engine:Confirm())
+    assert(not env.engine:Confirm())
+    assert(env:count("ConfirmCommoditiesPurchase") == 1)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 99, 4)
+    assert(env.engine.order)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 4)
+    assert(not env.engine.order and #env.engine.results == 0)
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    assert(#env.engine.quickResults == 0 and env:count("ConfirmCommoditiesPurchase") == 0)
+    assert(env.engine:Confirm())
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
+    assert(env.engine.order and #env.engine.quickResults == 0)
+    env.engine:OnEvent("COMMODITY_PURCHASED", result.id, 1)
+    local receipt = env.engine.quickResults[1]
+    assert(receipt.status == "완료" and receipt.id == result.id and receipt.quantity == 1 and receipt.total == 80)
+    assert(not env.engine.order and #env.engine.results == 0)
+
+    result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    assert(env.engine:Confirm())
+    env.engine:OnEvent("COMMODITY_PURCHASE_FAILED")
+    assert(env.engine.quickResults[1].status == "실패" and env.engine.quickResults[2] == receipt)
+
+    result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    assert(env.engine:Confirm())
+    env.engine:Close()
+    assert(env.engine.quickResults[1].status == "확인 필요")
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 4))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 91, 361)
+    assert(not env.engine:Confirm())
+    assert(env:count("CancelCommoditiesPurchase") == 1 and #env.engine.results == 0)
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    env.duration = 0
+    assert(not env.engine:Confirm())
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+    assert(not env.engine.order)
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    env.engine:Close()
+    assert(not env.engine:Confirm() and #env.engine.results == 0)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:ExternalQuery(true)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    assert(not env.engine:Confirm())
+    assert(env:count("CancelCommoditiesPurchase") == 0)
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env)
+    assert(env.engine:Prepare(result, 1))
+    env.engine:Cancel()
+    assert(not env.engine:Prepare(result, 1))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    assert(not env.engine.order and env:count("CancelCommoditiesPurchase") == 1)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+    env.money = 79
+    assert(not env.engine:Prepare(result, 1))
+    assert(env:count("StartCommoditiesPurchase") == 1)
+end
+
+do
+    local env = setup()
+    local key1 = { itemID = 2, itemLevel = 10, itemSuffix = 21, battlePetSpeciesID = 0 }
+    local key2 = { itemID = 2, itemLevel = 12, itemSuffix = 34, battlePetSpeciesID = 0 }
+    env.browse = { { itemKey = key1 }, { itemKey = key2 }, { itemKey = { itemID = 3 } } }
+    env.items = {
+        [10] = {
+            { auctionID = 10, buyoutAmount = 90, quantity = 1 },
+            { auctionID = 11, minBid = 2, quantity = 1 },
+            { auctionID = 12, buyoutAmount = 15, quantity = 1, containsOwnerItem = true },
+            { auctionID = 13, buyoutAmount = 101, quantity = 1 },
+        },
+        [12] = { { auctionID = 14, buyoutAmount = 100, quantity = 1 } },
+    }
+    env.ready = false
+    assert(env.engine:Scan({ { id = 2, name = "Sword", cap = 100 } }))
+    env:advance(1)
+    assert(#env.calls == 0)
+    env.ready = true
+    env:advance(1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", key2)
+    assert(env.engine.scan and #env.engine.results == 0)
+    env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", key1)
+    env:advance(1)
+    env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", key2)
+    assert(not env.engine.scan and #env.engine.results == 2)
+    assert(env.engine.results[1].auctionID == 10 and env.engine.results[2].auctionID == 14)
+    assert(env.engine:Prepare(env.engine.results[2]))
+    assert(env:count("PlaceBid") == 0)
+    assert(env.engine:Confirm())
+    assert(not env.engine:Confirm())
+    local call = env.calls[#env.calls]
+    assert(call[1] == "PlaceBid" and call[2] == 14 and call[3] == 100)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 14)
+    assert(#env.engine.results == 1 and not env.engine.order)
+    assert(env.engine:Prepare(env.engine.results[1]))
+    env.items[10][1].buyoutAmount = 95
+    assert(not env.engine:Confirm() and env:count("PlaceBid") == 1)
+end
+
+do
+    local env = setup()
+    env.browse = { { itemKey = { itemID = 1 } } }
+    env.partial = true
+    assert(env.engine:Scan({ { id = 1, name = "Ore", cap = 100 } }))
+    env:advance(1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    assert(env:count("RequestMoreBrowseResults") == 1)
+    env:advance(10)
+    assert(not env.engine.scan and env.engine.partial)
+end
+
+do
+    local env = setup()
+    env.browse = { { itemKey = { itemID = 1 } } }
+    env.commodities = { { unitPrice = 99, quantity = 1 } }
+    assert(env.engine:Scan({ { id = 1, name = "Ore", cap = 499 } }, true))
+    env:advance(1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    env.partial = true
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    env:advance(1)
+    assert(env:count("RequestMoreCommoditySearchResults") == 1)
+    env.commodities[2] = { unitPrice = 100, quantity = 4 }
+    env.partial = false
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_ADDED", 1)
+    assert(env.engine.partial and #env.engine.results == 1 and env.engine.results[1].available == 5)
+end
+
+local watchedKey = { itemID = 1, itemLevel = 0 }
+local function watchSetup(quantity, keepWatching)
+    local env = setup()
+    env.browse = { { itemKey = watchedKey }, { itemKey = { itemID = 2 } } }
+    env.commodities = { { unitPrice = 20, quantity = 5 } }
+    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = 2000, quantity = quantity, keepWatching = keepWatching }))
+    return env
+end
+
+local function watchResults(env, event)
+    env:advance(1.01)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1.01)
+    env.engine:OnEvent(event or "COMMODITY_SEARCH_RESULTS_UPDATED", event and watchedKey or 1)
+end
+
+do
+    local env = watchSetup(7)
+    env.ready = false
+    env:advance(0.64)
+    assert(not env.checks)
+    env:advance(1.32)
+    assert(env.checks == 3 and #env.calls == 0)
+    env.ready = true
+    env:advance(0.66)
+    env:advance(2)
+    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 0)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(0.66)
+    assert(env:count("SendSearchQuery") == 1 and env.calls[2][2] == watchedKey)
+    assert(env.calls[2].at - env.calls[1].at >= 0.65 - 0.000001)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    local watch = env.engine.watch
+    assert(watch.candidate.quantity == 5 and watch.candidate.total == 100)
+    env:advance(2)
+    assert(env:count("SendBrowseQuery") == 1)
+    assert(env.engine:BuyCandidate() and not env.engine:BuyCandidate())
+    assert(env:count("StartCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and watch.remaining == 7)
+    env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
+    assert(watch.remaining == 7)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 3)
+    assert(watch.remaining == 4 and env.engine.quickResults[1].quantity == 3)
+    watchResults(env)
+    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 2)
+    assert(watch.candidate.quantity == 4)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 80)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 4)
+    assert(not env.engine.watch and watch.remaining == 0)
+    assert(not env.engine:GetCandidate(watch.condition))
+end
+
+do
+    local env = watchSetup(1)
+    env.commodities = {}
+    env:advance(0.65)
+    assert(env:count("SendBrowseQuery") == 1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(0.64)
+    assert(env:count("SendSearchQuery") == 0)
+    env:advance(0.02)
+    assert(env:count("SendSearchQuery") == 1)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    env:advance(0.64)
+    assert(env:count("SendSearchQuery") == 1)
+    env:advance(0.02)
+    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 2)
+    env:advance(2)
+    assert(env:count("SendSearchQuery") == 2)
+    local spacing = env.calls[3].at - env.calls[2].at
+    assert(spacing >= 0.65 - 0.000001 and spacing < 0.67)
+end
+
+do
+    local env = watchSetup(1)
+    watchResults(env)
+    local startsAtRender
+    env.engine.changed = function() startsAtRender = env:count("StartCommoditiesPurchase") end
+    assert(env.engine:BuyCandidate())
+    assert(startsAtRender == 1 and env.calls[#env.calls][4] == 20)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+    env.ready = false
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 20)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1)
+end
+
+do
+    local env = watchSetup(1)
+    watchResults(env)
+    env.onCall = function(method)
+        if method == "StartCommoditiesPurchase" then
+            env.engine:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+        end
+    end
+    assert(env.engine:BuyCandidate())
+    assert(not env.engine.order and env.engine.scan and env.engine.quickResults[1].reason == "견적 요청 거절")
+    assert(env:count("StartCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
+end
+
+do
+    local env = watchSetup()
+    env:advance(1)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env:advance(1)
+    env.partial = true
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(not env.engine.watch.remaining and not env.engine.watch.candidate)
+    env:advance(1)
+    env.partial = false
+    env.commodities[1].quantity = 6
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_ADDED", 1)
+    assert(env.engine.watch.candidate.quantity == 6)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 120)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    env.commodities[1].quantity = 100
+    watchResults(env)
+    assert(env.engine.watch.candidate.quantity == 4)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 80)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    env.commodities = {}
+    watchResults(env)
+    assert(not env.engine.watch)
+end
+
+do
+    local env = watchSetup(2)
+    env.items = { [0] = {
+        { auctionID = 1, buyoutAmount = 5, quantity = 3 },
+        { auctionID = 2, buyoutAmount = 20, quantity = 1 },
+    } }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine.watch.candidate.result.auctionID == 2)
+    env.items[0][2].buyoutAmount = 21
+    assert(not env.engine:BuyCandidate() and env:count("PlaceBid") == 0)
+    assert(env.engine.quickResults[1].status == "실패")
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine:BuyCandidate() and not env.engine:BuyCandidate())
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
+    assert(env.engine.watch.remaining == 2)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)
+    assert(env.engine.watch.remaining == 1 and env:count("PlaceBid") == 1)
+end
+
+do
+    local env = watchSetup()
+    env.items = { [0] = {
+        { auctionID = 1, buyoutAmount = 5, quantity = 3 },
+        { auctionID = 2, buyoutAmount = 20, quantity = 1 },
+    } }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
+    env.items[0] = {
+        { auctionID = 3, buyoutAmount = 1, quantity = 1 },
+        { auctionID = 1, buyoutAmount = 5, quantity = 1 },
+        { auctionID = 2, buyoutAmount = 20, quantity = 1 },
+    }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine.watch.candidate.result.auctionID == 2)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)
+    assert(not env.engine.watch)
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 40)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0 and env.engine.quickResults[1].status == "실패")
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.duration = 0
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+    assert(env.engine.quickResults[1].reason == "견적 만료")
+    watchResults(env)
+    env.duration = 4
+    assert(env.engine:BuyCandidate())
+    env.money = 39
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+    assert(env.engine.quickResults[1].reason == "잔액 부족" and not env.engine.watch)
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    local condition = env.engine.watch.condition
+    env.engine:Stop()
+    assert(not env.engine:GetCandidate(condition))
+    assert(env.engine:StartWatch(condition))
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:Stop()
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env:advance(10)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0 and env:count("SendBrowseQuery") == 2)
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 42)
+    env:advance(10)
+    assert(env.engine.quickResults[1].status == "확인 필요" and not env.engine.watch)
+    assert(env.engine.quickResults[1].message:find("가격이 바뀌어", 1, true))
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and env:count("SendBrowseQuery") == 1)
+    assert(not env.engine:StartWatch({ id = 1, name = "Ore", cap = 25 }))
+    env.engine:OnEvent("COMMODITY_PURCHASED", 99, 1)
+    assert(env.engine.quickResults[1].status == "확인 필요")
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
+    assert(env.engine.quickResults[1].status == "확인 필요")
+    assert(not env.engine.watch and env:count("SendBrowseQuery") == 1)
+end
+
+do
+    local env = watchSetup(1)
+    env.onCall = function(method)
+        if method == "SendBrowseQuery" then env.engine:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
+    end
+    env:advance(1)
+    assert(not env.engine.watch and not env.engine.scan and not env.engine.unanswered)
+    env.onCall = nil
+    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = 25 }))
+end
+
+do
+    local env = watchSetup(2)
+    env:advance(1)
+    env.engine:Stop()
+    local condition = { id = 1, name = "Ore", cap = 25 }
+    assert(not env.engine:StartWatch(condition))
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert(env.engine:StartWatch(condition))
+    env:advance(1)
+    assert(env:count("SendBrowseQuery") == 2 and env:count("SendSearchQuery") == 0)
+end
+
+do
+    local env = setup()
+    env.browse = { { itemKey = watchedKey }, { itemKey = { itemID = 2 } } }
+    local keys
+    assert(env.engine:FindItems(nil, function(results) keys = results end))
+    env:advance(1)
+    assert(env:count("SearchForFavorites") == 1 and env:count("SendBrowseQuery") == 0)
+    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert(#keys == 1 and keys[1] == watchedKey and not env.engine.scan)
+end
+
+do
+    local env = watchSetup(1, true)
+    watchResults(env)
+    local watch = env.engine.watch
+    assert(watch.candidate.quantity == 1 and env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 20)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
+    assert(env.engine.watch == watch and watch.remaining == 1)
+    watchResults(env)
+    assert(watch.candidate.quantity == 1 and env:count("ConfirmCommoditiesPurchase") == 1)
+    env.engine:Stop()
+    assert(not env.engine.watch and not env.engine:BuyCandidate())
+    env:advance(4)
+    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 2
+        and env:count("ConfirmCommoditiesPurchase") == 1)
+end
+
+do
+    local env = watchSetup(2, true)
+    env.items = { [0] = {
+        { auctionID = 1, buyoutAmount = 5, quantity = 3 },
+        { auctionID = 2, buyoutAmount = 10, quantity = 1 },
+        { auctionID = 3, buyoutAmount = 20, quantity = 2 },
+    } }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(not env.engine:BuyCandidate(nil, env.engine.results[1]))
+    assert(env.engine:BuyCandidate(nil, env.engine.results[3]))
+    local call = env.calls[#env.calls]
+    assert(call[1] == "PlaceBid" and call[2] == 3 and call[3] == 20)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 3)
+    assert(env.engine.watch and env.engine.watch.remaining == 2 and env.engine.scan)
+end
+
+do
+    local env = watchSetup(1, true)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env:advance(8.01)
+    assert(env.engine.watch and env.engine.scan and not env.engine.order)
+    assert(env:count("ConfirmCommoditiesPurchase") == 0)
+end
+
+do
+    local env = watchSetup(nil, true)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 3)
+    local watch = env.engine.watch
+    assert(watch.remaining == 2)
+    env.commodities = {}
+    watchResults(env)
+    assert(env.engine.watch == watch and not watch.scope and not watch.remaining)
+    env.commodities = { { unitPrice = 22, quantity = 6 } }
+    watchResults(env)
+    assert(watch.candidate.quantity == 6 and env:count("ConfirmCommoditiesPurchase") == 1)
+end
+
+do
+    local env = setup()
+    local keyA, keyB = { itemID = 1, itemLevel = 1 }, { itemID = 2, itemLevel = 2 }
+    local conditions = {
+        { id = 1, name = "First", cap = 25, quantity = 1 },
+        { id = 2, name = "Second", cap = 25 },
+    }
+    env.browse = { { itemKey = keyA }, { itemKey = keyB } }
+    env.items = {
+        { { auctionID = 11, buyoutAmount = 5, quantity = 1 }, { auctionID = 12, buyoutAmount = 6, quantity = 1 } },
+        { { auctionID = 21, buyoutAmount = 9, quantity = 2 }, { auctionID = 22, buyoutAmount = 10, quantity = 1 } },
+    }
+    assert(env.engine:Scan(conditions))
+    for _, key in ipairs({ keyA, keyB }) do
+        env:advance(1)
+        env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+        env:advance(1)
+        env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", key)
+    end
+    assert(env.engine:BuyAll(conditions))
+    assert(env.calls[#env.calls][2] == 11 and not env.engine:BuyAll(conditions))
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 11)
+    env:advance(1)
+    assert(env:count("PlaceBid") == 1 and not env.engine:GetCandidate(conditions[1], env.engine.results[1]))
+    assert(env.engine:BuyAll(conditions))
+    assert(env.calls[#env.calls][2] == 21)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 21)
+    assert(not env.engine.watch and env.engine:GetBatchCandidate(conditions).result.auctionID == 22)
+    assert(env.engine:BuyAll(conditions) and env.calls[#env.calls][2] == 22)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 22)
+    assert(env.engine.watch and env.engine.watch.condition.id == 2 and env.engine.scan)
+    env.engine:Stop()
+    assert(not env.engine:BuyAll(conditions) and env:count("PlaceBid") == 3)
+end
+
+do
+    local env = setup()
+    local listing = commoditySearch(env)
+    local condition = { id = listing.id, cap = listing.cap, quantity = 4, keepWatching = true }
+    assert(env.engine:BuyAll({ condition }))
+    assert(not env.engine.watch and not env.engine.scan)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 90, 360)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and not env.engine.watch)
+    env.engine:OnEvent("COMMODITY_PURCHASED", listing.id, 2)
+    assert(env.engine.watch and env.engine.watch.condition.name == "Ore" and env.engine.watch.remaining == 2)
+    assert(env.engine.scan.watched and env:count("StartCommoditiesPurchase") == 1)
+end
+
+do
+    local env = setup()
+    local listing = commoditySearch(env)
+    local condition = { id = listing.id, cap = listing.cap, quantity = 1 }
+    assert(env.engine:BuyCandidate(condition, listing))
+    env:advance(8.01)
+    assert(env.engine.watch and env.engine.scan and env.engine.watch.remaining == 1)
+    assert(env.engine.quickResults[1].reason == "견적 응답 없음" and env:count("ConfirmCommoditiesPurchase") == 0)
+end
+
+do
+    local env = setup()
+    local listing = commoditySearch(env)
+    local condition = { id = listing.id, cap = listing.cap, quantity = 1 }
+    assert(env.engine:BuyAll({ condition }))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    env.engine:Stop()
+    env.engine:OnEvent("COMMODITY_PURCHASED", listing.id, 1)
+    assert(not env.engine.watch and not env.engine.scan)
+end
+
+do
+    local env = setup()
+    local listing = commoditySearch(env)
+    local condition = { id = listing.id, cap = listing.cap, quantity = 1 }
+    assert(env.engine:BuyCandidate(condition, listing))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
+    env:advance(9)
+    assert(env.engine.quickResults[1].status == "확인 필요")
+    assert(not env.engine.watch and not env.engine.scan and env:count("ConfirmCommoditiesPurchase") == 1)
+end
+
+print("Auction workflow tests passed")

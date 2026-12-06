@@ -1,0 +1,469 @@
+local noop = function() end
+local methods = {
+    SetSize = noop, SetFrameStrata = noop, SetClampedToScreen = noop, SetMovable = noop,
+    EnableMouse = noop, RegisterForDrag = noop, StartMoving = noop, StopMovingOrSizing = noop,
+    SetWidth = noop, SetJustifyH = noop, SetAutoFocus = noop, SetNumeric = noop, SetMaxLetters = noop,
+    SetAllPoints = noop, SetHighlightTexture = noop, SetWordWrap = noop, SetMaxLines = noop,
+    SetHitRectInsets = noop, SetTexture = noop, SetColorTexture = noop,
+    SetTexCoord = noop, SetTextColor = noop, EnableMouseWheel = noop, SetHeight = noop,
+}
+function methods:SetPoint(_, x, y) self.x, self.y = x, y end
+function methods:SetText(value) self.text = value end
+function methods:GetText() return self.text or "" end
+function methods:SetNumber(value) self.text = tostring(value) end
+function methods:GetNumber() return tonumber(self.text) or 0 end
+function methods:SetScript(event, handler) self.scripts[event] = handler end
+function methods:RegisterEvent(event) self.registered[event] = true end
+function methods:UnregisterEvent(event) self.registered[event] = nil end
+function methods:SetEnabled(enabled) self.enabled = enabled end
+function methods:SetChecked(checked) self.checked = checked end
+function methods:GetChecked() return self.checked end
+function methods:IsShown() return self.shown end
+function methods:IsVisible() return self.shown and (not self.parent or self.parent:IsVisible()) end
+function methods:SetParent(parent) self.parent = parent end
+function methods:GetParent() return self.parent end
+local focused
+function methods:SetFocus() focused = self end
+function methods:HasFocus() return focused == self end
+function methods:ClearFocus() if focused == self then focused = nil end end
+function methods:IsObjectType(kind) return self.kind == kind end
+function methods:SetShown(shown)
+    local previouslyShown = self.shown
+    self.shown = shown
+    if previouslyShown and not shown and self.scripts.OnHide then self.scripts.OnHide(self) end
+    if not previouslyShown and shown and self.scripts.OnShow then self.scripts.OnShow(self) end
+end
+function methods:Show() self:SetShown(true) end
+function methods:Hide() self:SetShown(false) end
+
+local frames = {}
+local function makeFrame(kind)
+    local frame = setmetatable({ kind = kind, shown = true, scripts = {}, registered = {} }, { __index = methods })
+    frames[#frames + 1] = frame
+    return frame
+end
+function methods:CreateFontString() return CreateFrame("FontString", nil, self) end
+function methods:CreateTexture() return CreateFrame("Texture", nil, self) end
+function CreateFrame(kind, name, parent)
+    local frame = makeFrame(kind)
+    frame:SetParent(parent)
+    if name then _G[name] = frame end
+    if name == "ForeverBidWatchPanel" then frame.TitleText = makeFrame("FontString") end
+    return frame
+end
+
+local now, timers, calls, callArgs = 0, {}, {}, {}
+local userInput
+C_Timer = {}
+function C_Timer.After(delay, callback)
+    timers[#timers + 1] = { at = now + delay, callback = callback }
+end
+local function advance(delay)
+    local deadline = now + delay
+    while true do
+        table.sort(timers, function(a, b) return a.at < b.at end)
+        if not timers[1] or timers[1].at > deadline then break end
+        local timer = table.remove(timers, 1)
+        now = timer.at
+        timer.callback()
+    end
+    now = deadline
+end
+function GetMoney() return 100000 end
+function GetTime() return now end
+C_CurrencyInfo = {
+    GetCoinTextureString = function(copper)
+        return string.format("|Ttest-coins-%d:12|t", copper)
+    end,
+}
+function hooksecurefunc(owner, name, hook)
+    local fn = owner[name]
+    owner[name] = function(...)
+        local result = fn(...)
+        hook(...)
+        return result
+    end
+end
+
+local key = { itemID = 2770, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+local nameIsLoaded = true
+C_Item = {
+    GetItemNameByID = function(id)
+        if id == 2770 then return nameIsLoaded and "Copper Ore" or nil end
+        return "Item " .. id
+    end,
+    GetItemInfoInstant = function(id) return tonumber(id) end,
+    GetItemIconByID = function() return 134400 end,
+    RequestLoadItemDataByID = noop,
+}
+local commodityResults = { { unitPrice = 20, quantity = 5 } }
+C_AuctionHouse = {
+    GetBrowseResults = function() return { { itemKey = key } } end,
+    GetNumCommoditySearchResults = function() return #commodityResults end,
+    GetCommoditySearchResultInfo = function(_, index) return commodityResults[index] end,
+    HasFullBrowseResults = function() return true end,
+    HasFullCommoditySearchResults = function() return true end,
+    GetQuoteDurationRemaining = function() return 4 end,
+    IsThrottledMessageSystemReady = function() return true end,
+    FavoritesAreAvailable = function() return true end,
+    HasFavorites = function() return true end,
+    IsFavoriteItem = function(itemKey) return itemKey.itemID == key.itemID end,
+}
+for _, method in ipairs({
+    "SendBrowseQuery", "SendSearchQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase",
+    "SearchForFavorites", "PlaceBid",
+}) do
+    C_AuctionHouse[method] = function(...)
+        if method == "StartCommoditiesPurchase" or method == "PlaceBid" then
+            assert(userInput, method .. " requires user input")
+        end
+        calls[method] = (calls[method] or 0) + 1
+        callArgs[method] = { ... }
+    end
+end
+local luaPcall = pcall
+function pcall(fn, ...)
+    if fn == C_AuctionHouse.StartCommoditiesPurchase or fn == C_AuctionHouse.PlaceBid then
+        -- The client can discard a hardware-restricted call made through pcall.
+        return true
+    end
+    return luaPcall(fn, ...)
+end
+ChatFrameUtil = { InsertLink = noop }
+StackSplitFrame = CreateFrame("Frame")
+StackSplitFrame:Hide()
+local menu
+MenuUtil = {
+    CreateContextMenu = function(owner, initializer)
+        menu = {}
+        initializer(owner, {
+            CreateButton = function(_, label, action) menu[label] = action end,
+        })
+    end,
+}
+Enum = { AuctionHouseSortOrder = { Price = 2 }, PlayerInteractionType = { Auctioneer = 1 } }
+SlashCmdList = {}
+ForeverBidWatchDB = { watches = {} }
+
+AuctionHouseFrameDisplayMode = { Buy = { "BuyFrame" }, Auctions = { "AuctionsFrame" } }
+local function loadAuctionHouse()
+    AuctionHouseFrame = CreateFrame("Frame", "AuctionHouseFrame")
+    AuctionHouseFrame.BuyFrame = CreateFrame("Frame", nil, AuctionHouseFrame)
+    AuctionHouseFrame.AuctionsFrame = CreateFrame("Frame", nil, AuctionHouseFrame)
+    AuctionHouseFrame.Tabs = { CreateFrame("Button", nil, AuctionHouseFrame) }
+    function AuctionHouseFrame:SetDisplayMode(mode)
+        self.displayMode = mode
+        self.BuyFrame:SetShown(mode == AuctionHouseFrameDisplayMode.Buy)
+        self.AuctionsFrame:SetShown(mode == AuctionHouseFrameDisplayMode.Auctions)
+    end
+    AuctionHouseFrame.SetTitle = methods.SetText
+    AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+end
+PanelTemplates_TabResize = noop
+function PanelTemplates_SelectTab(tab) tab.selected = true end
+function PanelTemplates_DeselectTab(tab) tab.selected = false end
+WOW_PROJECT_ID, WOW_PROJECT_CAMELOT = 10, 10
+strmatch = string.match
+
+C_AddOns = {
+    GetAddOnMetadata = function(name, field)
+        assert(name == "ForeverBidWatch" and field == "Category")
+        return "경매"
+    end,
+}
+AddonList = { ScrollBox = { SetDataProvider = noop } }
+local function checkAddonCategorySort()
+    local function node(data)
+        return { GetData = function() return data end }
+    end
+    local function stockSort(a, b)
+        a, b = a:GetData(), b:GetData()
+        if a.category and b.category then return a.category < b.category end
+        if a.addonIndex and b.addonIndex then return a.addonIndex < b.addonIndex end
+        return a.category ~= nil
+    end
+    local auction = node({ category = "경매" })
+    local combat = node({ category = "Combat" })
+    local inventory = node({ category = "Inventory" })
+    local standalone = node({ addonIndex = 1 })
+    local nodes = { combat, inventory, auction, standalone }
+    local root = { sortComparator = stockSort }
+    local provider = {
+        GetRootNode = function() return root end,
+        SetSortComparator = function(_, comparator) table.sort(nodes, comparator) end,
+        Invalidate = function(self) self.invalidated = true end,
+    }
+    AddonList.ScrollBox:SetDataProvider(provider)
+    assert(provider.invalidated and nodes[1] == auction and nodes[2] == combat
+        and nodes[3] == inventory and nodes[4] == standalone)
+end
+
+local addon = {}
+for line in io.lines("ForeverBidWatch/ForeverBidWatch.toc") do
+    local script = line:match("^([^#].*%.lua)%s*$")
+    if script then assert(loadfile("ForeverBidWatch/" .. script:gsub("\\", "/")))("ForeverBidWatch", addon) end
+end
+local function fire(event, ...)
+    for _, frame in ipairs(frames) do
+        if frame.registered[event] then frame.scripts.OnEvent(frame, event, ...) end
+    end
+end
+local function findButton(label)
+    for _, frame in ipairs(frames) do
+        if frame.kind == "Button" and frame.text == label and frame:IsVisible() then return frame end
+    end
+end
+local function click(label)
+    local frame = assert(findButton(label), "Missing visible button " .. label)
+    assert(frame.enabled ~= false, "Disabled button " .. label)
+    userInput = true
+    frame.scripts.OnClick(frame)
+    userInput = nil
+end
+local function visibleText(label)
+    for _, frame in ipairs(frames) do
+        if frame.kind == "FontString" and frame.text == label and frame:IsVisible() then return frame end
+    end
+end
+local function visibleRows(pane)
+    local rows = {}
+    for _, frame in ipairs(frames) do
+        if frame.data and frame:IsVisible() and frame:GetParent():GetParent() == pane then
+            rows[#rows + 1] = frame
+        end
+    end
+    return rows
+end
+
+fire("ADDON_LOADED", "ForeverBidWatch")
+fire("PLAYER_LOGIN")
+checkAddonCategorySort()
+fire("AUCTION_HOUSE_SHOW")
+loadAuctionHouse()
+fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.Auctioneer)
+local panel = ForeverBidWatchPanel
+assert(panel:GetParent() == AuctionHouseFrame and not panel:IsShown())
+assert(AuctionHouseFrame.BuyFrame:IsShown())
+click("ForeverBidWatch")
+assert(panel:IsShown() and not AuctionHouseFrame.BuyFrame:IsShown())
+local conditions = assert(visibleText("구매 조건")):GetParent()
+local search = assert(visibleText("검색 결과")):GetParent()
+local history = assert(visibleText("구매 결과")):GetParent()
+assert(conditions.x < search.x and search.x == history.x and search.y > history.y)
+for _, action in ipairs({ "구매 감시 시작", "중지", "즉시 구매" }) do
+    assert(findButton(action):GetParent() == search)
+end
+AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Auctions)
+assert(not panel:IsShown() and AuctionHouseFrame.AuctionsFrame:IsShown())
+SlashCmdList.FOREVERBIDWATCH()
+assert(panel:IsShown() and not AuctionHouseFrame.AuctionsFrame:IsShown())
+SlashCmdList.FOREVERBIDWATCH()
+assert(not panel:IsShown() and AuctionHouseFrame.BuyFrame:IsShown())
+click("ForeverBidWatch")
+advance(1)
+assert(not calls.SendBrowseQuery)
+assert(findButton("구매 감시 시작").enabled == false and findButton("즉시 구매").enabled == false)
+local inputs = {}
+for _, frame in ipairs(frames) do
+    if frame.kind == "EditBox" then inputs[#inputs + 1] = frame end
+end
+local link = "|cff1eff00|Hitem:2770:0:0|h[Copper Ore]|h|r"
+ChatFrameUtil.InsertLink(link)
+assert(inputs[1]:GetText() == "")
+inputs[1]:SetFocus()
+ChatFrameUtil.InsertLink(link)
+assert(inputs[1]:GetText() == "Copper Ore")
+StackSplitFrame:Show()
+advance(0)
+assert(not StackSplitFrame:IsShown())
+inputs[3]:SetNumber(1)
+inputs[5]:SetText("0")
+click("저장")
+assert(#ForeverBidWatchDB.watches == 0)
+inputs[5]:SetNumber(3)
+click("저장")
+assert(#ForeverBidWatchDB.watches == 1 and ForeverBidWatchDB.watches[1].cap == 100
+    and ForeverBidWatchDB.watches[1].quantity == 3 and ForeverBidWatchDB.lastSelectedItemID == 2770)
+assert(visibleText("Copper Ore"))
+assert(visibleRows(conditions)[1].amount:GetText() == "|Ttest-coins-100:12|t", "상한가에 화폐 아이콘을 표시해야 합니다.")
+
+fire("AUCTION_HOUSE_CLOSED")
+AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+fire("AUCTION_HOUSE_SHOW")
+fire("AUCTION_HOUSE_SHOW")
+advance(1)
+assert(not calls.SendBrowseQuery)
+assert(not panel:IsShown())
+local tabLibrary = LibStub("LibAHTab-1-0")
+local otherPanel = CreateFrame("Frame", nil, AuctionHouseFrame)
+tabLibrary:CreateTab("OtherAuctionAddon", otherPanel, "Other")
+click("Other")
+click("ForeverBidWatch")
+assert(panel:IsShown() and not otherPanel:IsShown())
+assert(inputs[1]:GetText() == "Copper Ore" and inputs[5]:GetNumber() == 3)
+
+click("즐겨찾기")
+advance(1)
+assert(calls.SearchForFavorites == 1 and not calls.SendBrowseQuery)
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+assert(menu and menu["Copper Ore"])
+inputs[1]:SetText("")
+menu["Copper Ore"]()
+assert(inputs[1]:GetText() == "Copper Ore")
+
+local originalCommodityResults = commodityResults
+commodityResults = {
+    { unitPrice = 50, quantity = 1 },
+    { unitPrice = 20, quantity = 4 },
+    { unitPrice = 20, quantity = 2 },
+    { unitPrice = 10, quantity = 11 },
+}
+click("구매 감시 시작")
+advance(1)
+assert(calls.SendBrowseQuery == 1 and callArgs.SendBrowseQuery[1].searchString == "Copper Ore")
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+advance(1)
+assert(calls.SendSearchQuery == 1)
+fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
+local watchedRows = visibleRows(search)
+assert(visibleText("즉시구매가") and #watchedRows == 3, "감시 결과에 묶음별 즉시구매가가 표시되어야 합니다.")
+assert(watchedRows[1].amount:GetText() == "|Ttest-coins-40:12|t" and watchedRows[1].count:GetText() == "2")
+assert(watchedRows[2].amount:GetText() == "|Ttest-coins-50:12|t" and watchedRows[2].count:GetText() == "1")
+assert(watchedRows[3].amount:GetText() == "|Ttest-coins-80:12|t" and watchedRows[3].count:GetText() == "4")
+watchedRows[3].scripts.OnDoubleClick(watchedRows[3], "LeftButton")
+assert(not calls.StartCommoditiesPurchase)
+assert(#visibleRows(history) == 0 and visibleText("Copper Ore\n다음 구매 3개 · 총액 |Ttest-coins-60:12|t"))
+click("즉시 구매")
+assert(visibleRows(history)[1].count:GetText() == "3" and visibleText("견적 대기"))
+assert(calls.StartCommoditiesPurchase == 1 and not calls.ConfirmCommoditiesPurchase)
+assert(callArgs.StartCommoditiesPurchase[1] == 2770 and callArgs.StartCommoditiesPurchase[2] == 3)
+click("Other")
+assert(not panel:IsShown())
+fire("COMMODITY_PRICE_UPDATED", 20, 60)
+assert(calls.CancelCommoditiesPurchase == 1 and not calls.ConfirmCommoditiesPurchase)
+click("ForeverBidWatch")
+fire("AUCTION_HOUSE_CLOSED")
+assert(not ForeverBidWatchPanel:IsShown() and not calls.ConfirmCommoditiesPurchase)
+commodityResults = originalCommodityResults
+
+-- A saved variable from the previous version has no quantity or selected ID.
+commodityResults = { commodityResults[1], { unitPrice = 40, quantity = 1 } }
+ForeverBidWatchDB.watches = { { id = 2770, cap = 100 } }
+ForeverBidWatchDB.lastSelectedItemID = 12345
+fire("AUCTION_HOUSE_SHOW")
+click("ForeverBidWatch")
+assert(inputs[1]:GetText() == "Copper Ore" and inputs[5]:GetText() == ""
+    and ForeverBidWatchDB.lastSelectedItemID == 2770 and ForeverBidWatchDB.watches[1].cap == 100)
+click("새로고침")
+advance(0.7)
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+advance(0.7)
+fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
+advance(2)
+assert(calls.SendBrowseQuery == 2 and calls.SendSearchQuery == 2)
+local manualResult = visibleRows(search)[1]
+manualResult.scripts.OnClick(manualResult)
+assert(visibleText("Copper Ore\n구매 수량 (최대 5개)"), "최대 구매 수량은 총액 상한가를 반영해야 합니다.")
+click("즉시 구매")
+assert(calls.StartCommoditiesPurchase == 2 and not calls.ConfirmCommoditiesPurchase)
+assert(callArgs.StartCommoditiesPurchase[2] == 5)
+fire("COMMODITY_PRICE_UPDATED", 20, 100)
+assert(calls.ConfirmCommoditiesPurchase == 1)
+fire("COMMODITY_PURCHASED", 2770, 5)
+assert(visibleText("완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-100:12|t")
+assert(findButton("중지").enabled and not findButton("구매 감시 시작").enabled)
+click("중지")
+
+-- A double-click buys only the clicked row, even when another row is cheaper.
+local gear = {
+    { auctionID = 7, buyoutAmount = 60, quantity = 1 },
+    { auctionID = 8, buyoutAmount = 35, quantity = 2 },
+    { auctionID = 9, buyoutAmount = 130, quantity = 1 },
+}
+C_AuctionHouse.HasFullItemSearchResults = function() return true end
+C_AuctionHouse.GetNumItemSearchResults = function() return #gear end
+C_AuctionHouse.GetItemSearchResultInfo = function(_, index) return gear[index] end
+click("새로고침")
+advance(1)
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+advance(1)
+fire("ITEM_SEARCH_RESULTS_UPDATED", key)
+local matches = visibleRows(search)
+assert(#matches == 2 and #visibleRows(history) == 1)
+local chosen = matches[2]
+assert(chosen.data.auctionID == 7)
+chosen.scripts.OnClick(chosen)
+assert(not calls.PlaceBid)
+userInput = true
+chosen.scripts.OnDoubleClick(chosen, "RightButton")
+assert(not calls.PlaceBid)
+chosen.scripts.OnDoubleClick(chosen, "LeftButton")
+chosen.scripts.OnDoubleClick(chosen, "LeftButton")
+userInput = nil
+assert(calls.PlaceBid == 1 and callArgs.PlaceBid[1] == 7 and callArgs.PlaceBid[2] == 60)
+fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 7)
+assert(visibleRows(history)[1].count:GetText() == "1")
+assert(findButton("중지").enabled and not findButton("구매 감시 시작").enabled)
+table.remove(gear, 1)
+advance(1)
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+advance(1)
+fire("ITEM_SEARCH_RESULTS_UPDATED", key)
+click("즉시 구매")
+assert(calls.PlaceBid == 2 and callArgs.PlaceBid[1] == 8 and callArgs.PlaceBid[2] == 35)
+fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 8)
+assert(visibleRows(history)[1].count:GetText() == "2")
+
+local savedRow = visibleRows(conditions)[1]
+savedRow.scripts.OnClick(savedRow)
+assert(inputs[1]:GetText() == "Copper Ore" and inputs[3]:GetNumber() == 1)
+click("삭제")
+assert(#ForeverBidWatchDB.watches == 0 and #visibleRows(search) == 0 and #visibleRows(history) == 3)
+assert(findButton("구매 감시 시작").enabled == false and ForeverBidWatchDB.lastSelectedItemID == nil)
+assert(visibleText("완료"))
+
+-- Reopening the tab restores a selection on a later page without querying.
+for index = 1, 12 do ForeverBidWatchDB.watches[index] = { id = index, cap = 100 } end
+ForeverBidWatchDB.lastSelectedItemID = 11
+ForeverBidWatchDB.watches[11].quantity = 1000000000000000
+local previousBrowseCount = calls.SendBrowseQuery
+click("Other")
+click("ForeverBidWatch")
+assert(inputs[1]:GetText() == "Item 11" and visibleText("Item 11"))
+assert(inputs[5]:GetText() == "1000000000000000")
+assert(calls.SendBrowseQuery == previousBrowseCount)
+
+click("새 조건")
+inputs[1]:SetText("Copper")
+click("검색")
+advance(1)
+assert(callArgs.SendBrowseQuery[1].searchString == "Copper")
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+assert(menu["Copper Ore"])
+menu["Copper Ore"]()
+assert(inputs[1]:GetText() == "Copper Ore")
+inputs[3]:SetNumber(1)
+click("저장")
+assert(ForeverBidWatchDB.watches[13].id == 2770)
+
+click("새 조건")
+inputs[1]:SetText("Item 15")
+inputs[3]:SetNumber(1)
+C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 15 } } } end
+click("저장")
+advance(1)
+assert(callArgs.SendBrowseQuery[1].searchString == "Item 15")
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+assert(ForeverBidWatchDB.watches[14].id == 15 and inputs[1]:GetText() == "Item 15")
+
+local keepWatching = assert(ForeverBidWatchKeepWatching)
+assert(not keepWatching:GetChecked())
+keepWatching:SetChecked(true)
+click("저장")
+assert(ForeverBidWatchDB.watches[14].keepWatching)
+click("Other")
+click("ForeverBidWatch")
+assert(keepWatching:GetChecked())
+
+pcall = luaPcall
+print("Panel workflow tests passed")
