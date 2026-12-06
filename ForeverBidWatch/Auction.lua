@@ -528,10 +528,12 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
         local result = order.result
         local quantity = not quantityUnknown and confirmed or nil
         local total = quantity == order.quantity and not order.priceChanged and order.total or nil
+        local requestedTotal = order.direct and order.estimate or order.total
         local receipt = {
             id = result.id, name = result.name, link = result.link, quantity = quantity,
             total = total, status = outcome, message = message, reason = reason,
-            requestedQuantity = order.quantity, requestedTotal = order.total,
+            requestedUnitPrice = math.ceil(requestedTotal / order.quantity),
+            requestedQuantity = order.quantity, requestedTotal = requestedTotal,
         }
         order.receipt = receipt
         table.insert(self.quickResults, 1, receipt)

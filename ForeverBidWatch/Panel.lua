@@ -48,9 +48,7 @@ local function attachTab()
     panel:SetParent(AuctionHouseFrame)
     panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 10, -29)
     panel:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -10, 31)
-    local version = C_AddOns.GetAddOnMetadata(addonName, "Version")
-    local suffix = version and version ~= "" and (" v" .. version) or ""
-    tabLibrary:CreateTab(addonName, panel, addonName .. suffix, "포에버 경매장 구매 도우미" .. suffix)
+    tabLibrary:CreateTab(addonName, panel, addonName, "포에버 경매장 구매 도우미")
 end
 
 local function section(title, width, height, x, y)
@@ -75,8 +73,14 @@ local searchActivity = text(search, 361, -13, 56, "GameFontNormalSmall")
 searchActivity:SetText("검색 중…")
 searchActivity:Hide()
 local history = section("구매 결과", 530, 171, 243, -276)
-local status = text(panel, 15, -454, 750)
+local status = text(panel, 15, -454, 635)
 status:SetMaxLines(2)
+local version = C_AddOns.GetAddOnMetadata(addonName, "Version")
+if version and version ~= "" then
+    local versionLabel = text(panel, 660, -455, 104, "GameFontNormalSmall")
+    versionLabel:SetJustifyH("RIGHT")
+    versionLabel:SetText("v" .. version)
+end
 
 local render
 local rowHeight = 23
@@ -102,10 +106,14 @@ local function setupRow(row, amountX, amountWidth, onClick)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetHyperlink(data.link or ("item:" .. data.id))
         if data.message then GameTooltip:AddLine(data.message, 1, 0.82, 0, true) end
-        if data.requestedQuantity and not data.quantity then
-            GameTooltip:AddLine(string.format("요청 수량 %d개", data.requestedQuantity))
+        if data.quantity and data.requestedQuantity then
+            GameTooltip:AddLine(string.format("체결 수량 %d개", data.quantity))
+        elseif data.status == "완료" then
+            GameTooltip:AddLine("체결 수량 미확인")
         end
-        if data.requestedTotal and not data.total then
+        if data.total then
+            GameTooltip:AddLine("체결 총액 " .. price(data.total))
+        elseif data.requestedTotal then
             GameTooltip:AddLine("요청 총액 " .. price(data.requestedTotal))
         end
         GameTooltip:Show()
@@ -304,17 +312,17 @@ local clearHistory = button(history, "모두 삭제", 90, 426, -7, function()
 end)
 clearHistory:SetEnabled(false)
 
-local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX)
+local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX, quantityLabel)
     band(parent, 8, -33, 514, 19)
     text(parent, 14, -36, 140, "GameFontNormalSmall"):SetText("아이템")
     local heading = text(parent, priceX + 8, -36, priceWidth, "GameFontNormalSmall")
     heading:SetJustifyH("RIGHT")
     heading:SetText(priceLabel)
-    text(parent, quantityX + 8, -36, 54, "GameFontNormalSmall"):SetText("수량")
+    text(parent, quantityX + 8, -36, 54, "GameFontNormalSmall"):SetText(quantityLabel or "수량")
 end
 
 listHeader(search, 265, 151, "가격", 448)
-listHeader(history, 216, 116, "총액", 340)
+listHeader(history, 216, 116, "요청 단가", 340, "요청 수량")
 local historyStateHeader = text(history, 404, -36, 96, "GameFontNormalSmall")
 historyStateHeader:SetJustifyH("CENTER")
 historyStateHeader:SetText("상태")
@@ -389,11 +397,10 @@ local function bindHistoryRow(row, data)
     bindRow(row, data)
     row.stripe:SetShown(row:GetOrderIndex() % 2 == 1)
     local complete = data.status == "완료"
-    local missing = data.status == "실패" and "—" or "미확인"
-    row.amount:SetText(data.total and price(data.total) or missing)
-    row.count:SetText(data.quantity and tostring(data.quantity) or missing)
+    row.amount:SetText(price(data.requestedUnitPrice))
+    row.count:SetText(tostring(data.requestedQuantity))
     row.selection:Hide()
-    row.state:SetText(complete and data.status or data.reason or data.status or "")
+    row.state:SetText(data.reason or data.status or "")
     if complete then
         row.state:SetTextColor(0.51, 0.85, 0.48)
     else

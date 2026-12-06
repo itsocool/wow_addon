@@ -216,7 +216,7 @@ strmatch = string.match
 local toc = assert(io.open("ForeverBidWatch/ForeverBidWatch.toc"))
 local version = assert(toc:read("*a"):match("## Version: ([%d.]+)"))
 toc:close()
-local addonTabLabel = "ForeverBidWatch v" .. version
+local addonTabLabel = "ForeverBidWatch"
 C_AddOns = {
     GetAddOnMetadata = function(name, field)
         assert(name == "ForeverBidWatch")
@@ -301,10 +301,12 @@ assert(panel:GetParent() == AuctionHouseFrame and not panel:IsShown())
 assert(AuctionHouseFrame.BuyFrame:IsShown())
 click(addonTabLabel)
 assert(panel:IsShown() and not AuctionHouseFrame.BuyFrame:IsShown())
-assert(AuctionHouseFrame:GetText() == "포에버 경매장 구매 도우미 v" .. version)
+assert(AuctionHouseFrame:GetText() == "포에버 경매장 구매 도우미")
+assert(visibleText("v" .. version):GetParent() == panel)
 local conditions = assert(visibleText("구매 조건")):GetParent()
 local search = assert(visibleText("검색 결과")):GetParent()
 local history = assert(visibleText("구매 결과")):GetParent()
+assert(visibleText("요청 단가", history) and visibleText("요청 수량", history))
 assert(conditions.x < search.x and search.x == history.x and search.y > history.y)
 assert(not findButton("새로고침"), "검색 결과의 새로고침 버튼이 제거되어야 합니다.")
 local stopLabel = "구매 감시 중지"
@@ -459,7 +461,8 @@ click("구매 확정")
 assert(calls.ConfirmCommoditiesPurchase == 1)
 assert(#visibleRows(history) == 0 and not visibleText("서버 견적을 확인한 뒤 구매를 확정하세요.", history))
 fire("COMMODITY_PURCHASED", 2770, 5)
-assert(visibleText("완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-100:12|t")
+assert(visibleText("완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-20:12|t")
+assert(visibleRows(history)[1].count:GetText() == "5")
 assert(findButton(stopLabel).enabled == false)
 
 -- A double-click buys only the clicked row, even when another row is cheaper.
@@ -518,7 +521,7 @@ fire("ITEM_SEARCH_RESULTS_UPDATED", key)
 click("즉시 구매")
 assert(calls.PlaceBid == 2 and callArgs.PlaceBid[1] == 8 and callArgs.PlaceBid[2] == 35)
 fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 8)
-assert(visibleRows(history)[1].count:GetText() == "2")
+assert(visibleRows(history)[1].count:GetText() == "2" and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-18:12|t")
 assert(findButton(stopLabel).enabled)
 click(stopLabel)
 
@@ -608,15 +611,15 @@ assert(#visibleRows(history) > 0 and not visibleText("서버 견적을 기다리
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 advance(0.66)
 local latestReceipt = visibleRows(history)[1]
-assert(latestReceipt.state:GetText() == "완료")
-assert(latestReceipt.amount:GetText() == "미확인" and latestReceipt.count:GetText() == "미확인")
+assert(latestReceipt.state:GetText() == "수량 미확인")
+assert(latestReceipt.amount:GetText() == "|Ttest-coins-20:12|t" and latestReceipt.count:GetText() == "3")
 local tooltipLines = {}
 GameTooltip = {
     SetOwner = noop, SetHyperlink = noop, Show = noop,
     AddLine = function(_, line) tooltipLines[#tooltipLines + 1] = line end,
 }
 latestReceipt.scripts.OnEnter(latestReceipt)
-assert(tooltipLines[2] == "요청 수량 3개" and tooltipLines[3] == "요청 총액 |Ttest-coins-60:12|t")
+assert(tooltipLines[2] == "체결 수량 미확인" and tooltipLines[3] == "요청 총액 |Ttest-coins-60:12|t")
 assert(findButton(stopLabel).enabled and calls.ConfirmCommoditiesPurchase == 3)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 click(stopLabel)
@@ -653,7 +656,7 @@ fire("COMMODITY_PRICE_UPDATED", 20, 100)
 assert(historyScroll:GetDataProviderSize() == 0)
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 advance(0.66)
-assert(historyScroll:GetDataProviderSize() == 1 and visibleRows(history)[1].state:GetText() == "완료")
+assert(historyScroll:GetDataProviderSize() == 1 and visibleRows(history)[1].state:GetText() == "수량 미확인")
 
 pcall = luaPcall
 print("Panel workflow tests passed")
