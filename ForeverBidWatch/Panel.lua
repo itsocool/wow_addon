@@ -64,6 +64,7 @@ local function band(parent, x, y, width, height)
     texture:SetPoint("TOPLEFT", x, y)
     texture:SetSize(width, height)
     texture:SetColorTexture(0.52, 0.39, 0.23, 0.2)
+    return texture
 end
 
 local conditions = section("구매 조건", 228, 440, 7, -7)
@@ -73,9 +74,44 @@ local status = text(panel, 15, -454, 750)
 status:SetMaxLines(2)
 
 local render
+local rowHeight = 23
+
+local function setupRow(row, amountX, amountWidth, onClick)
+    row.selection = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+    row.selection:SetAllPoints()
+    row.selection:SetColorTexture(1, 0.72, 0.24, 0.2)
+    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetPoint("TOPLEFT", 4, -3)
+    row.icon:SetSize(17, 17)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    row.name = text(row, 27, -4, amountX - 33)
+    row.name:SetWordWrap(false)
+    row.amount = text(row, amountX, -4, amountWidth, "GameFontNormalSmall")
+    row.amount:SetJustifyH("RIGHT")
+    row.amount:SetWordWrap(false)
+    if onClick then row:SetScript("OnClick", function(self) onClick(self.data) end) end
+    row:SetScript("OnEnter", function(self)
+        local data = self.data
+        if not data then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetHyperlink(data.link or ("item:" .. data.id))
+        if data.message then GameTooltip:AddLine(data.message, 1, 0.82, 0, true) end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+local function bindRow(row, data)
+    row.data = data
+    if data then
+        row.name:SetText(data.link or data.name or itemName(data.id) or ("아이템 #" .. data.id))
+        row.icon:SetTexture(C_Item.GetItemIconByID(data.id) or 134400)
+    end
+end
+
 local function makeList(parent, width, top, count, amountX, amountWidth, onClick)
     local list = { page = 1, pages = 1, rows = {} }
-    local rowHeight = 23
     local body = CreateFrame("Frame", nil, parent)
     body:SetPoint("TOPLEFT", 8, top)
     body:SetSize(width, count * rowHeight)
@@ -103,29 +139,7 @@ local function makeList(parent, width, top, count, amountX, amountWidth, onClick
         row:SetPoint("TOPLEFT", 0, -(index - 1) * rowHeight)
         row:SetSize(width, rowHeight)
         if index % 2 == 1 then band(row, 0, 0, width, rowHeight) end
-        row.selection = row:CreateTexture(nil, "BACKGROUND", nil, 1)
-        row.selection:SetAllPoints()
-        row.selection:SetColorTexture(1, 0.72, 0.24, 0.2)
-        row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
-        row.icon = row:CreateTexture(nil, "ARTWORK")
-        row.icon:SetPoint("TOPLEFT", 4, -3)
-        row.icon:SetSize(17, 17)
-        row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-        row.name = text(row, 27, -4, amountX - 33)
-        row.name:SetWordWrap(false)
-        row.amount = text(row, amountX, -4, amountWidth, "GameFontNormalSmall")
-        row.amount:SetJustifyH("RIGHT")
-        row.amount:SetWordWrap(false)
-        if onClick then row:SetScript("OnClick", function(self) onClick(self.data) end) end
-        row:SetScript("OnEnter", function(self)
-            local data = self.data
-            if not data then return end
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetHyperlink(data.link or ("item:" .. data.id))
-            if data.message then GameTooltip:AddLine(data.message, 1, 0.82, 0, true) end
-            GameTooltip:Show()
-        end)
-        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        setupRow(row, amountX, amountWidth, onClick)
         list.rows[index] = row
     end
     return list
@@ -141,13 +155,9 @@ local function showList(list, entries, emptyMessage, bind)
     list.empty:SetShown(#entries == 0)
     for index, row in ipairs(list.rows) do
         local data = entries[(list.page - 1) * #list.rows + index]
-        row.data = data
+        bindRow(row, data)
         row:SetShown(data ~= nil)
-        if data then
-            row.name:SetText(data.link or data.name or itemName(data.id) or ("아이템 #" .. data.id))
-            row.icon:SetTexture(C_Item.GetItemIconByID(data.id) or 134400)
-            bind(row, data)
-        end
+        if data then bind(row, data) end
     end
 end
 
@@ -155,7 +165,7 @@ band(conditions, 8, -33, 212, 19)
 text(conditions, 14, -36, 88, "GameFontNormalSmall"):SetText("아이템")
 local capHeader = text(conditions, 116, -36, 100, "GameFontNormalSmall")
 capHeader:SetJustifyH("RIGHT")
-capHeader:SetText("총액 상한가")
+capHeader:SetText("단가 상한가")
 
 band(conditions, 8, -267, 212, 1)
 text(conditions, 12, -282, 126, "GameFontNormalSmall"):SetText("아이템 이름")
@@ -242,41 +252,26 @@ local function restoreCondition()
     end
 end
 
+local function canSelectResult(data)
+    return data and data.buyable
+end
+
 local function selectResult(data)
-    if isBusy() or not data or data.watchListing then return end
+    if isBusy() or not canSelectResult(data) then return end
     selected = data
     quantity:SetNumber(1)
     render()
 end
 
-local function buyoutRows(results)
-    -- A commodity watch stores all bundles for its single item in one result.
-    local listing = results[1]
-    if not listing or not listing.commodity then return results end
-
-    local rows = {}
-    for _, tier in ipairs(listing.tiers) do
-        rows[#rows + 1] = {
-            id = listing.id, name = listing.name, price = tier.unitPrice * tier.quantity,
-            quantity = tier.quantity, watchListing = listing,
-        }
-    end
-    table.sort(rows, function(a, b)
-        if a.price == b.price then return a.quantity < b.quantity end
-        return a.price < b.price
-    end)
-    return rows
-end
-
 local function resultCandidate(condition, data)
-    local candidate = engine:GetCandidate(condition, data.watchListing or data)
-    if candidate and data.watchListing and (candidate.total ~= data.price or candidate.quantity ~= data.quantity) then
+    if not canSelectResult(data) then return end
+    local candidate = engine:GetCandidate(condition, data.listing or data)
+    if candidate and data.listing and (candidate.total ~= data.price or candidate.quantity ~= data.quantity) then
         return
     end
     return candidate
 end
 
-local resultList = makeList(search, 514, -53, 5, 265, 151, selectResult)
 local historyList = makeList(history, 514, -53, 3, 246, 128)
 
 local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX)
@@ -286,54 +281,85 @@ local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX)
     heading:SetJustifyH("RIGHT")
     heading:SetText(priceLabel)
     text(parent, quantityX + 8, -36, 54, "GameFontNormalSmall"):SetText("수량")
-    return heading
 end
 
-local resultPriceHeader = listHeader(search, 265, 151, "단가 / 즉시구매가", 448)
+listHeader(search, 265, 151, "가격", 448)
 listHeader(history, 246, 128, "총액", 390)
 local historyStateHeader = text(history, 430, -36, 84, "GameFontNormalSmall")
 historyStateHeader:SetJustifyH("CENTER")
 historyStateHeader:SetText("상태")
 
-for _, row in ipairs(resultList.rows) do
-    row.count = text(row, 448, -4, 58, "GameFontHighlightSmall")
-    row:SetScript("OnDoubleClick", function(self, mouseButton)
-        local listing = self.data
-        if mouseButton ~= "LeftButton" or not listing or not panel:IsVisible() then return end
-        for _, condition in ipairs(ForeverBidWatchDB.watches) do
-            if condition.id == listing.id then
-                local candidate = resultCandidate(condition, listing)
-                if candidate then
-                    historyList.page = 1
-                    engine:BuyOffer(candidate)
-                end
-                return
+local function buyResult(row, mouseButton)
+    local listing = row.data
+    if mouseButton ~= "LeftButton" or not listing or not panel:IsVisible() then return end
+    for _, condition in ipairs(ForeverBidWatchDB.watches) do
+        if condition.id == listing.id then
+            local candidate = resultCandidate(condition, listing)
+            if candidate then
+                historyList.page = 1
+                engine:BuyOffer(candidate)
             end
+            return
         end
-    end)
+    end
+end
+
+local resultWidth, resultHeight = 492, 6 * rowHeight
+local resultList = CreateFrame("Frame", nil, search, "WowScrollBoxList")
+resultList:SetPoint("TOPLEFT", 8, -53)
+resultList:SetSize(resultWidth, resultHeight)
+local resultScrollBar = CreateFrame("EventFrame", nil, search, "MinimalScrollBar")
+resultScrollBar:SetPoint("TOPLEFT", 506, -54)
+resultScrollBar:SetHeight(resultHeight - 2)
+local resultsEmpty = text(search, 8, -71, resultWidth, "GameFontDisable")
+resultsEmpty:SetJustifyH("CENTER")
+
+local function bindResultRow(row, data)
+    bindRow(row, data)
+    row.stripe:SetShown(row:GetOrderIndex() % 2 == 1)
+    row.amount:SetText(price(math.ceil(data.unitPrice)))
+    row.count:SetText(tostring(data.quantity))
+    row.selection:SetShown(data == selected)
+    row:SetEnabled(canSelectResult(data) and (not isBusy() or (engine.watch ~= nil and resultCandidate(editing, data) ~= nil)))
+end
+
+local resultView = CreateScrollBoxListLinearView()
+resultView:SetElementExtent(rowHeight)
+resultView:SetElementInitializer("Button", function(row, data)
+    if not row.count then
+        row.stripe = band(row, 0, 0, resultWidth, rowHeight)
+        setupRow(row, 265, 151, selectResult)
+        row.count = text(row, 448, -4, 44, "GameFontHighlightSmall")
+        row:SetScript("OnDoubleClick", buyResult)
+    end
+    bindResultRow(row, data)
+end)
+ScrollUtil.InitScrollBoxListWithScrollBar(resultList, resultScrollBar, resultView)
+local displayedResults = {}
+
+local function sameResultRows(entries)
+    if #entries ~= #displayedResults then return false end
+    for index, row in ipairs(entries) do
+        if row ~= displayedResults[index] then return false end
+    end
+    return true
+end
+
+local function showResults(entries, emptyMessage)
+    resultsEmpty:SetText(emptyMessage)
+    resultsEmpty:SetShown(#entries == 0)
+    if sameResultRows(entries) then
+        resultList:ForEachFrame(bindResultRow)
+        return
+    end
+    displayedResults = entries
+    resultList:SetDataProvider(CreateDataProvider(entries), ScrollBoxConstants.RetainScrollPosition)
 end
 
 for _, row in ipairs(historyList.rows) do
     row.count = text(row, 390, -4, 52, "GameFontHighlightSmall")
     row.state = text(row, 420, -4, 94, "GameFontHighlightSmall")
     row.state:SetJustifyH("CENTER")
-end
-
-local function scan()
-    if isBusy() or engine.unanswered then return end
-    selected = nil
-    resultList.page = 1
-    local watches, missing = {}, false
-    for _, saved in ipairs(ForeverBidWatchDB.watches) do
-        local name = itemName(saved.id)
-        if name then
-            watches[#watches + 1] = { id = saved.id, name = name, cap = saved.cap }
-        else
-            missing = true
-            C_Item.RequestLoadItemDataByID(saved.id)
-        end
-    end
-    engine:Scan(watches, missing)
 end
 
 local function conditionsChanged(message)
@@ -440,7 +466,6 @@ local function saveWatch(owner)
     findInputItem(owner, { cap = cap, quantity = target or nil, keepWatching = keepWatching:GetChecked() or nil })
 end
 
-local refresh = button(search, "새로고침", 96, 422, -7, scan)
 local save = button(conditions, "저장", 62, 12, -410, saveWatch)
 local findItem = button(conditions, "검색", 62, 154, -305, function(owner) findInputItem(owner) end)
 local newCondition = button(conditions, "새 조건", 66, 80, -410, function()
@@ -483,13 +508,17 @@ local start = button(search, "구매 감시 시작", 122, 104, -7, function()
         engine:Update("품목 정보를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.")
         return
     end
-    resultList.page, selected = 1, nil
+    selected = nil
+    resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
     engine:StartWatch({
         id = editing.id, name = name, cap = editing.cap, quantity = editing.quantity, keepWatching = editing.keepWatching,
     })
 end)
-local stop = button(search, "중지", 64, 233, -7, function() engine:Stop() end)
-local instant = button(search, "즉시 구매", 101, 304, -7, function()
+local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
+    if engine.watch then engine:Stop() end
+end)
+stop:SetEnabled(false)
+local instant = button(search, "즉시 구매", 101, 417, -7, function()
     historyList.page, selected = 1, nil
     engine:BuyAll(ForeverBidWatchDB.watches)
 end)
@@ -498,7 +527,12 @@ local prepare = button(purchase, "구매 확인", 111, 328, -10, function()
     if order then
         engine:Confirm()
     elseif selected then
-        engine:Prepare(selected, quantity:GetNumber())
+        local count = quantity:GetNumber()
+        if selected.listing and count > selected.available then
+            engine:Update("구매 가능 범위에서 수량을 입력하세요.")
+            return
+        end
+        engine:Prepare(selected.listing or selected, count)
     end
 end)
 local cancel = button(purchase, "취소", 65, 445, -10, function()
@@ -518,13 +552,14 @@ local function showPurchase(order, candidate)
         local total = order.total or order.estimate
         label = string.format("%s ×%d\n%s %s", label, order.quantity,
             order.total and "총액" or "예상", price(total))
-    elseif result.commodity then
-        label = string.format("%s\n구매 수량 (최대 %d개)", label, engine:MaxCommodityQuantity(result))
+    elseif result.listing then
+        local maxQuantity = engine:MaxCommodityQuantity(result.listing, result.available)
+        label = string.format("%s\n구매 수량 (최대 %d개)", label, maxQuantity)
     else
         label = string.format("%s\n총액 %s", label, price(result.price))
     end
     purchaseText:SetText(label)
-    quantity:SetShown(manual and result.commodity and not order)
+    quantity:SetShown(manual and result.listing ~= nil and not order)
     prepare:SetShown(manual)
     cancel:SetShown(manual)
     prepare:SetText(order and "구매 확정" or "구매 확인")
@@ -551,7 +586,6 @@ render = function()
     if not engine or not ForeverBidWatchDB then return end
     local order, busy = engine.order, not not isBusy()
     local candidate = engine:GetBatchCandidate(ForeverBidWatchDB.watches)
-    refresh:SetEnabled(not busy and not engine.unanswered)
     save:SetEnabled(not busy)
     keepWatching:SetEnabled(not busy)
     newCondition:SetEnabled(not busy)
@@ -559,8 +593,7 @@ render = function()
     favorites:SetEnabled(not busy and not engine.unanswered)
     findItem:SetEnabled(not busy and not engine.unanswered)
     start:SetEnabled(not busy and editing ~= nil and not engine.unanswered and not engine.uncertain)
-    stop:SetEnabled(engine.watch ~= nil or engine.scan ~= nil or (order ~= nil and (order.stage == "waiting" or order.resumeWatch ~= nil))
-        or (engine.batch ~= nil and (candidate ~= nil or order ~= nil)))
+    stop:SetEnabled(engine.watch ~= nil)
     instant:SetEnabled(candidate ~= nil)
 
     showList(conditionList, ForeverBidWatchDB.watches, "등록된 구매 조건이 없습니다.", function(row, data)
@@ -569,23 +602,16 @@ render = function()
         row:SetEnabled(not busy)
     end)
 
+    local listings = engine:VisibleResults()
     local selectionExists = false
-    for _, result in ipairs(engine.results) do
+    for _, result in ipairs(listings) do
         if selected == result then
             selectionExists = true
             break
         end
     end
     if not selectionExists then selected = nil end
-    local showBuyouts = engine.manualResults == false
-    resultPriceHeader:SetText(showBuyouts and "즉시구매가" or "단가 / 즉시구매가")
-    local listings = showBuyouts and buyoutRows(engine.results) or engine.results
-    showList(resultList, listings, engine.scan and "검색 중…" or "표시할 매물이 없습니다.", function(row, data)
-        row.amount:SetText(price(data.price) .. (data.commodity and " / 개" or ""))
-        row.count:SetText(tostring(data.available or data.quantity))
-        row.selection:SetShown(data == selected)
-        row:SetEnabled((not busy and not data.watchListing) or (engine.watch ~= nil and resultCandidate(editing, data) ~= nil))
-    end)
+    showResults(listings, engine.scan and "검색 중…" or "표시할 매물이 없습니다.")
 
     showList(historyList, historyEntries(order), "아직 구매 결과가 없습니다.", function(row, data)
         row.amount:SetText(data.total and price(data.total) or "—")
@@ -675,7 +701,8 @@ events:SetScript("OnEvent", function(self, event, value, other)
         attachTab()
         if not engine:Open() then return end
         selected = nil
-        resultList.page, historyList.page = 1, 1
+        resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
+        historyList.page = 1
         render()
     elseif engine and event == "AUCTION_HOUSE_CLOSED" then
         engine:Close()

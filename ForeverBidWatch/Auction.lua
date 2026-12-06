@@ -9,9 +9,13 @@ local function keyID(key)
     return table.concat({ key.itemID, key.itemLevel or 0, key.itemSuffix or 0, key.battlePetSpeciesID or 0 }, ":")
 end
 
+local function hasBuyout(row)
+    return row and row.auctionID and row.buyoutAmount and row.buyoutAmount > 0
+        and row.quantity and row.quantity > 0
+end
+
 local function buyoutEligible(row, cap)
-    return row and row.auctionID and row.buyoutAmount and row.buyoutAmount > 0 and row.buyoutAmount <= cap
-        and row.quantity and row.quantity > 0 and not row.containsOwnerItem and not row.containsAccountItem
+    return hasBuyout(row) and row.buyoutAmount <= cap and not row.containsOwnerItem and not row.containsAccountItem
 end
 
 local function cheaper(a, b)
@@ -83,8 +87,11 @@ function Auction:FinishScan(message, partial)
     self.partial = partial
     table.sort(self.results, cheaper)
     if scan.watched then
-        if not partial then self:OfferCandidate() end
         local watch = self.watch
+        if not partial then
+            watch.results = self.results
+            self:OfferCandidate()
+        end
         if watch.candidate then
             message = "구매할 매물을 찾았습니다."
         elseif watch.scope and not partial and not watch.condition.keepWatching then
@@ -193,7 +200,7 @@ function Auction:NextKey(scan)
         self:NextWatch(scan)
         return
     end
-    self:Request(scan, { kind = "detail", key = key }, "SendSearchQuery", key, self.sorts, true)
+    self:Request(scan, { kind = "detail", key = key }, "SendSearchQuery", key, self.sorts, false)
 end
 
 function Auction:Scan(watches, missing, watched)
@@ -202,7 +209,7 @@ function Auction:Scan(watches, missing, watched)
     self.manualResults = not watched
     if #watches == 0 then
         self.partial = missing
-        self:Update(missing and "품목 정보를 불러오는 중입니다. 잠시 후 새로고침하세요." or "관심 품목을 등록하세요.")
+        self:Update(missing and "품목 정보를 불러오는 중입니다. 잠시 후 다시 조회하세요." or "관심 품목을 등록하세요.")
         return false
     end
     self.scan = { watches = watches, index = 0, partial = missing, seenAuctions = {}, watched = watched }
@@ -276,20 +283,41 @@ function Auction:BrowseResults(scan, job)
 end
 
 function Auction:CommodityRows(id, cap)
-    local rows, available = {}, 0
+    local rows, tiers, available = {}, {}, 0
     for index = 1, self.api.GetNumCommoditySearchResults(id) do
         local row = self.api.GetCommoditySearchResultInfo(id, index)
-        if row and row.unitPrice > 0 and not row.containsAccountItem then
+        if row and row.unitPrice > 0 and row.unitPrice <= cap and row.quantity > 0 then
             local owned = row.numOwnerItems or (row.containsOwnerItem and row.quantity or 0)
-            local quantity = row.quantity - owned
-            if quantity > 0 and row.unitPrice * quantity <= cap then
-                rows[#rows + 1] = { unitPrice = row.unitPrice, quantity = quantity }
-                available = available + quantity
+            local buyable = row.containsAccountItem and 0 or math.max(0, row.quantity - owned)
+            rows[#rows + 1] = {
+                id = id, unitPrice = row.unitPrice, quantity = row.quantity,
+                price = row.unitPrice * row.quantity, available = buyable, buyable = buyable > 0,
+            }
+            if buyable > 0 then
+                tiers[#tiers + 1] = { unitPrice = row.unitPrice, quantity = buyable }
+                available = available + buyable
             end
         end
     end
-    table.sort(rows, function(a, b) return a.unitPrice < b.unitPrice end)
-    return rows, available
+    table.sort(tiers, function(a, b) return a.unitPrice < b.unitPrice end)
+    return rows, tiers, available
+end
+
+function Auction:VisibleResults()
+    local rows = {}
+    for _, result in ipairs(self.watch and self.watch.results or self.results) do
+        if result.commodity then
+            for _, row in ipairs(result.rows) do rows[#rows + 1] = row end
+        else
+            rows[#rows + 1] = result
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.unitPrice ~= b.unitPrice then return a.unitPrice < b.unitPrice end
+        if a.price == b.price and a.quantity ~= b.quantity then return a.quantity < b.quantity end
+        return cheaper(a, b)
+    end)
+    return rows
 end
 
 function Auction:DetailResults(scan, job, commodity)
@@ -306,21 +334,27 @@ function Auction:DetailResults(scan, job, commodity)
     end
     job.snapshot = function()
         if commodity then
-            local tiers, available = self:CommodityRows(watch.id, watch.cap)
-            if available > 0 then
-                self.results[#self.results + 1] = {
+            local rows, tiers, available = self:CommodityRows(watch.id, watch.cap)
+            if #rows > 0 then
+                local lowest = (tiers[1] or rows[1]).unitPrice
+                local result = {
                     commodity = true, id = watch.id, name = watch.name, cap = watch.cap,
-                    tiers = tiers, available = available, unitPrice = tiers[1].unitPrice, price = tiers[1].unitPrice,
+                    rows = rows, tiers = tiers, available = available, unitPrice = lowest, price = lowest,
+                    buyable = available > 0,
                 }
+                for _, row in ipairs(rows) do row.name, row.listing = result.name, result end
+                self.results[#self.results + 1] = result
             end
         else
             for index = 1, api.GetNumItemSearchResults(key) do
                 local row = api.GetItemSearchResultInfo(key, index)
-                if buyoutEligible(row, watch.cap) and not scan.seenAuctions[row.auctionID] then
+                if hasBuyout(row) and row.buyoutAmount <= watch.cap * row.quantity and not scan.seenAuctions[row.auctionID] then
                     scan.seenAuctions[row.auctionID] = true
                     self.results[#self.results + 1] = {
                         id = watch.id, key = key, name = watch.name, cap = watch.cap, link = row.itemLink,
                         auctionID = row.auctionID, quantity = row.quantity, price = row.buyoutAmount,
+                        unitPrice = row.buyoutAmount / row.quantity,
+                        buyable = buyoutEligible(row, watch.cap),
                     }
                 end
             end
@@ -441,13 +475,13 @@ local function estimate(tiers, quantity, cap)
     return total, quantity - remaining
 end
 
-function Auction:MaxCommodityQuantity(result)
-    local _, quantity = estimate(result.tiers, result.available, result.cap)
+function Auction:MaxCommodityQuantity(listing, limit)
+    local _, quantity = estimate(listing.tiers, limit, listing.cap)
     return quantity
 end
 
 local function offerFor(result, condition, remaining, scope)
-    if remaining == 0 then return end
+    if remaining == 0 or not result.buyable then return end
     if result.commodity and (not scope or scope == true) then
         local wanted = math.min(remaining or result.available, result.available)
         local total, quantity = estimate(result.tiers, wanted, result.cap)
@@ -472,16 +506,18 @@ end
 
 function Auction:OfferCandidate()
     local watch = self.watch
-    if not watch.scope and not watch.condition.quantity and #self.results > 0 then
-        watch.remaining, watch.scope = 0, {}
+    if not watch.scope and not watch.condition.quantity then
+        local remaining, scope = 0, {}
         for _, result in ipairs(self.results) do
             if result.commodity then
-                watch.remaining, watch.scope = result.available, true
+                remaining, scope = result.available, true
                 break
+            elseif result.buyable then
+                remaining = remaining + result.quantity
+                scope[result.auctionID] = true
             end
-            watch.remaining = watch.remaining + result.quantity
-            watch.scope[result.auctionID] = true
         end
+        if remaining > 0 then watch.remaining, watch.scope = remaining, scope end
     end
     watch.candidate = self:FindCandidate(watch.condition, watch.remaining, watch.scope)
 end
@@ -543,7 +579,7 @@ function Auction:BuyOffer(candidate)
 end
 
 function Auction:Prepare(result, quantity, candidate)
-    if not self.open or self.scan or self.order then return false end
+    if not self.open or self.scan or self.order or not result or not result.buyable then return false end
     if self.uncertain then
         self:Update("이전 구매 결과를 확인하려면 우편함을 확인하세요.")
         return false
@@ -665,7 +701,7 @@ function Auction:Quote(unitPrice, total)
         self:Update("서버 견적을 확인한 뒤 구매를 확정하세요.")
         self.after(duration, function()
             if self.order == order and order.stage == "quoted" then
-                self:CancelQuote("견적이 만료됐습니다. 새로고침하세요.", true)
+                self:CancelQuote("견적이 만료됐습니다. 다시 조회하세요.", true)
             end
         end)
     end
@@ -724,7 +760,7 @@ function Auction:Confirm()
     end)
     if result.commodity then
         if not self:Call("ConfirmCommoditiesPurchase", result.id, order.quantity) then
-            self:FinishOrder("구매 요청에 실패했습니다. 새로고침하세요.", true, "실패")
+            self:FinishOrder("구매 요청에 실패했습니다. 다시 조회하세요.", true, "실패")
             return false
         end
     else

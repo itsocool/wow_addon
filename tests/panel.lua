@@ -1,12 +1,13 @@
 local noop = function() end
 local methods = {
-    SetSize = noop, SetFrameStrata = noop, SetClampedToScreen = noop, SetMovable = noop,
+    SetFrameStrata = noop, SetClampedToScreen = noop, SetMovable = noop,
     EnableMouse = noop, RegisterForDrag = noop, StartMoving = noop, StopMovingOrSizing = noop,
     SetWidth = noop, SetJustifyH = noop, SetAutoFocus = noop, SetNumeric = noop, SetMaxLetters = noop,
     SetAllPoints = noop, SetHighlightTexture = noop, SetWordWrap = noop, SetMaxLines = noop,
     SetHitRectInsets = noop, SetTexture = noop, SetColorTexture = noop,
     SetTexCoord = noop, SetTextColor = noop, EnableMouseWheel = noop, SetHeight = noop,
 }
+function methods:SetSize(width, height) self.width, self.height = width, height end
 function methods:SetPoint(_, x, y) self.x, self.y = x, y end
 function methods:SetText(value) self.text = value end
 function methods:GetText() return self.text or "" end
@@ -51,6 +52,53 @@ function CreateFrame(kind, name, parent)
     if name == "ForeverBidWatchPanel" then frame.TitleText = makeFrame("FontString") end
     return frame
 end
+
+function CreateDataProvider(rows)
+    return { collection = rows or {} }
+end
+
+function CreateScrollBoxListLinearView()
+    return {
+        SetElementExtent = function(self, extent) self.extent = extent end,
+        SetElementInitializer = function(self, _, initializer) self.initialize = initializer end,
+    }
+end
+
+ScrollBoxConstants = { NoScrollInterpolation = true, RetainScrollPosition = true }
+ScrollUtil = {
+    InitScrollBoxListWithScrollBar = function(box, _, view)
+        local frames, data, first = {}, {}, 1
+        local function update()
+            local count = math.floor(box.height / view.extent)
+            first = math.max(1, math.min(first, #data - count + 1))
+            for index = 1, count do
+                local dataIndex = first + index - 1
+                if data[dataIndex] then
+                    local row = frames[index] or CreateFrame("Button", nil, box)
+                    frames[index] = row
+                    row.GetOrderIndex = function() return dataIndex end
+                    view.initialize(row, data[dataIndex])
+                    row:Show()
+                elseif frames[index] then
+                    frames[index]:Hide()
+                end
+            end
+        end
+        function box:SetDataProvider(provider, retain)
+            data = provider.collection
+            if not retain then first = 1 end
+            update()
+        end
+        function box:ForEachFrame(fn)
+            for _, row in ipairs(frames) do
+                if row:IsShown() then fn(row, data[row:GetOrderIndex()]) end
+            end
+        end
+        function box:GetDataProviderSize() return #data end
+        function box:ScrollToBegin() first = 1; update() end
+        function box:ScrollToEnd() first = #data; update() end
+    end,
+}
 
 local now, timers, calls, callArgs = 0, {}, {}, {}
 local userInput
@@ -250,7 +298,9 @@ local conditions = assert(visibleText("구매 조건")):GetParent()
 local search = assert(visibleText("검색 결과")):GetParent()
 local history = assert(visibleText("구매 결과")):GetParent()
 assert(conditions.x < search.x and search.x == history.x and search.y > history.y)
-for _, action in ipairs({ "구매 감시 시작", "중지", "즉시 구매" }) do
+assert(not findButton("새로고침"), "검색 결과의 새로고침 버튼이 제거되어야 합니다.")
+local stopLabel = "구매 감시 중지"
+for _, action in ipairs({ "구매 감시 시작", stopLabel, "즉시 구매" }) do
     assert(findButton(action):GetParent() == search)
 end
 AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Auctions)
@@ -263,6 +313,7 @@ click("ForeverBidWatch")
 advance(1)
 assert(not calls.SendBrowseQuery)
 assert(findButton("구매 감시 시작").enabled == false and findButton("즉시 구매").enabled == false)
+assert(findButton(stopLabel).enabled == false)
 local inputs = {}
 for _, frame in ipairs(frames) do
     if frame.kind == "EditBox" then inputs[#inputs + 1] = frame end
@@ -313,24 +364,38 @@ assert(inputs[1]:GetText() == "Copper Ore")
 
 local originalCommodityResults = commodityResults
 commodityResults = {
-    { unitPrice = 50, quantity = 1 },
-    { unitPrice = 20, quantity = 4 },
+    { unitPrice = 50, quantity = 1, containsAccountItem = true },
+    { unitPrice = 20, quantity = 4, containsOwnerItem = true, numOwnerItems = 1 },
     { unitPrice = 20, quantity = 2 },
-    { unitPrice = 10, quantity = 11 },
+    { unitPrice = 90, quantity = 2 },
+    { unitPrice = 101, quantity = 1 },
+    { unitPrice = 30, quantity = 8 },
+    { unitPrice = 35, quantity = 1 },
+    { unitPrice = 60, quantity = 1 },
+    { unitPrice = 70, quantity = 1 },
 }
 click("구매 감시 시작")
+assert(findButton(stopLabel).enabled)
 advance(1)
 assert(calls.SendBrowseQuery == 1 and callArgs.SendBrowseQuery[1].searchString == "Copper Ore")
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 advance(1)
-assert(calls.SendSearchQuery == 1)
+assert(calls.SendSearchQuery == 1 and callArgs.SendSearchQuery[3] == false, "Use the default Buy tab's grouping")
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
 local watchedRows = visibleRows(search)
-assert(visibleText("즉시구매가") and #watchedRows == 3, "감시 결과에 묶음별 즉시구매가가 표시되어야 합니다.")
-assert(watchedRows[1].amount:GetText() == "|Ttest-coins-40:12|t" and watchedRows[1].count:GetText() == "2")
-assert(watchedRows[2].amount:GetText() == "|Ttest-coins-50:12|t" and watchedRows[2].count:GetText() == "1")
-assert(watchedRows[3].amount:GetText() == "|Ttest-coins-80:12|t" and watchedRows[3].count:GetText() == "4")
-watchedRows[3].scripts.OnDoubleClick(watchedRows[3], "LeftButton")
+local results = assert(watchedRows[1]:GetParent().GetDataProviderSize and watchedRows[1]:GetParent(), "Search must use one scrollable list")
+assert(visibleText("가격") and results:GetDataProviderSize() == 8 and #watchedRows == 6)
+for _, frame in ipairs(frames) do
+    assert(frame:GetParent() ~= search or (frame.text ~= "‹" and frame.text ~= "›"))
+end
+assert(watchedRows[1].amount:GetText() == "|Ttest-coins-20:12|t" and watchedRows[1].count:GetText() == "2")
+assert(watchedRows[2].amount:GetText() == "|Ttest-coins-20:12|t" and watchedRows[2].count:GetText() == "4")
+assert(watchedRows[3].amount:GetText() == "|Ttest-coins-30:12|t" and watchedRows[3].count:GetText() == "8")
+assert(not watchedRows[5].enabled)
+results:ScrollToEnd()
+local lastRow = visibleRows(search)[6]
+assert(lastRow.amount:GetText() == "|Ttest-coins-90:12|t" and lastRow.count:GetText() == "2")
+lastRow.scripts.OnDoubleClick(lastRow, "LeftButton")
 assert(not calls.StartCommoditiesPurchase)
 assert(#visibleRows(history) == 0 and visibleText("Copper Ore\n다음 구매 3개 · 총액 |Ttest-coins-60:12|t"))
 click("즉시 구매")
@@ -347,32 +412,41 @@ assert(not ForeverBidWatchPanel:IsShown() and not calls.ConfirmCommoditiesPurcha
 commodityResults = originalCommodityResults
 
 -- A saved variable from the previous version has no quantity or selected ID.
-commodityResults = { commodityResults[1], { unitPrice = 40, quantity = 1 } }
+commodityResults = { commodityResults[1], { unitPrice = 40, quantity = 1 }, { unitPrice = 30, quantity = 30 } }
 ForeverBidWatchDB.watches = { { id = 2770, cap = 100 } }
 ForeverBidWatchDB.lastSelectedItemID = 12345
 fire("AUCTION_HOUSE_SHOW")
 click("ForeverBidWatch")
 assert(inputs[1]:GetText() == "Copper Ore" and inputs[5]:GetText() == ""
     and ForeverBidWatchDB.lastSelectedItemID == 2770 and ForeverBidWatchDB.watches[1].cap == 100)
-click("새로고침")
+click("구매 감시 시작")
+assert(findButton(stopLabel).enabled)
 advance(0.7)
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 advance(0.7)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
 advance(2)
 assert(calls.SendBrowseQuery == 2 and calls.SendSearchQuery == 2)
-local manualResult = visibleRows(search)[1]
+click(stopLabel)
+assert(findButton(stopLabel).enabled == false)
+local refreshedRows = visibleRows(search)
+assert(#refreshedRows == 3 and refreshedRows[1].amount:GetText() == "|Ttest-coins-20:12|t")
+assert(refreshedRows[3].amount:GetText() == "|Ttest-coins-40:12|t")
+local manualResult = refreshedRows[2]
 manualResult.scripts.OnClick(manualResult)
 assert(visibleText("Copper Ore\n구매 수량 (최대 5개)"), "최대 구매 수량은 총액 상한가를 반영해야 합니다.")
-click("즉시 구매")
+inputs[6]:SetNumber(5)
+click("구매 확인")
+assert(findButton(stopLabel).enabled == false)
 assert(calls.StartCommoditiesPurchase == 2 and not calls.ConfirmCommoditiesPurchase)
 assert(callArgs.StartCommoditiesPurchase[2] == 5)
 fire("COMMODITY_PRICE_UPDATED", 20, 100)
+assert(not calls.ConfirmCommoditiesPurchase and findButton(stopLabel).enabled == false)
+click("구매 확정")
 assert(calls.ConfirmCommoditiesPurchase == 1)
 fire("COMMODITY_PURCHASED", 2770, 5)
 assert(visibleText("완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-100:12|t")
-assert(findButton("중지").enabled and not findButton("구매 감시 시작").enabled)
-click("중지")
+assert(findButton(stopLabel).enabled == false)
 
 -- A double-click buys only the clicked row, even when another row is cheaper.
 local gear = {
@@ -383,7 +457,7 @@ local gear = {
 C_AuctionHouse.HasFullItemSearchResults = function() return true end
 C_AuctionHouse.GetNumItemSearchResults = function() return #gear end
 C_AuctionHouse.GetItemSearchResultInfo = function(_, index) return gear[index] end
-click("새로고침")
+click("구매 감시 시작")
 advance(1)
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 advance(1)
@@ -403,7 +477,7 @@ userInput = nil
 assert(calls.PlaceBid == 1 and callArgs.PlaceBid[1] == 7 and callArgs.PlaceBid[2] == 60)
 fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 7)
 assert(visibleRows(history)[1].count:GetText() == "1")
-assert(findButton("중지").enabled and not findButton("구매 감시 시작").enabled)
+assert(findButton(stopLabel).enabled and not findButton("구매 감시 시작").enabled)
 table.remove(gear, 1)
 advance(1)
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
@@ -436,6 +510,7 @@ assert(calls.SendBrowseQuery == previousBrowseCount)
 click("새 조건")
 inputs[1]:SetText("Copper")
 click("검색")
+assert(findButton(stopLabel).enabled == false)
 advance(1)
 assert(callArgs.SendBrowseQuery[1].searchString == "Copper")
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")

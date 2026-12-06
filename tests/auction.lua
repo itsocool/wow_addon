@@ -70,7 +70,7 @@ local function commoditySearch(env)
     local key = { itemID = 1, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
     env.browse = { { itemKey = key } }
     env.commodities = {
-        { unitPrice = 101, quantity = 100, numOwnerItems = 0 },
+        { unitPrice = 661, quantity = 100, numOwnerItems = 0 },
         { unitPrice = 80, quantity = 3, numOwnerItems = 1 },
         { unitPrice = 100, quantity = 5, numOwnerItems = 0 },
         { unitPrice = 10, quantity = 4, containsAccountItem = true, numOwnerItems = 0 },
@@ -91,9 +91,9 @@ do
     local condition = { id = 1, name = "Ore", cap = 100 }
     env.browse = { { itemKey = { itemID = 1 } } }
     env.commodities = {
-        { unitPrice = 10, quantity = 11 },
-        { unitPrice = 20, quantity = 4 },
-        { unitPrice = 40, quantity = 2 },
+        { unitPrice = 20, quantity = 11 },
+        { unitPrice = 100, quantity = 2 },
+        { unitPrice = 101, quantity = 1 },
     }
     assert(env.engine:Scan({ condition }))
     env:advance(1)
@@ -101,11 +101,13 @@ do
     env:advance(1)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local result = env.engine.results[1]
-    assert(result.available == 6 and result.unitPrice == 20, "A bundle above the total cap was included")
-    assert(not env.engine:Prepare(result, 5) and env:count("StartCommoditiesPurchase") == 0)
+    local matches = env.engine:VisibleResults()
+    assert(#matches == 2 and matches[1].price == 220 and matches[2].price == 200, "Search results must be sorted by unit price")
+    assert(result.available == 13 and result.unitPrice == 20)
+    assert(not env.engine:Prepare(result, 6) and env:count("StartCommoditiesPurchase") == 0)
     assert(env.engine:BuyAll({ condition }))
-    assert(env.engine.order.quantity == 4 and env.engine.order.estimate == 80)
-    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 26, 104)
+    assert(env.engine.order.quantity == 5 and env.engine.order.estimate == 100)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 105)
     assert(env:count("CancelCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
 end
 
@@ -223,6 +225,7 @@ do
             { auctionID = 11, minBid = 2, quantity = 1 },
             { auctionID = 12, buyoutAmount = 15, quantity = 1, containsOwnerItem = true },
             { auctionID = 13, buyoutAmount = 101, quantity = 1 },
+            { auctionID = 15, buyoutAmount = 101, quantity = 2 },
         },
         [12] = { { auctionID = 14, buyoutAmount = 100, quantity = 1 } },
     }
@@ -239,17 +242,19 @@ do
     env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", key1)
     env:advance(1)
     env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", key2)
-    assert(not env.engine.scan and #env.engine.results == 2)
-    assert(env.engine.results[1].auctionID == 10 and env.engine.results[2].auctionID == 14)
-    assert(env.engine:Prepare(env.engine.results[2]))
+    assert(not env.engine.scan and #env.engine.results == 4)
+    assert(env.engine.results[1].auctionID == 12 and not env.engine:Prepare(env.engine.results[1]))
+    assert(env.engine.results[2].auctionID == 10 and env.engine.results[3].auctionID == 14)
+    assert(env.engine.results[4].auctionID == 15 and not env.engine:Prepare(env.engine.results[4]))
+    assert(env.engine:Prepare(env.engine.results[3]))
     assert(env:count("PlaceBid") == 0)
     assert(env.engine:Confirm())
     assert(not env.engine:Confirm())
     local call = env.calls[#env.calls]
     assert(call[1] == "PlaceBid" and call[2] == 14 and call[3] == 100)
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 14)
-    assert(#env.engine.results == 1 and not env.engine.order)
-    assert(env.engine:Prepare(env.engine.results[1]))
+    assert(#env.engine.results == 3 and not env.engine.order)
+    assert(env.engine:Prepare(env.engine.results[2]))
     env.items[10][1].buyoutAmount = 95
     assert(not env.engine:Confirm() and env:count("PlaceBid") == 1)
 end
@@ -299,6 +304,15 @@ local function watchResults(env, event)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     env:advance(1.01)
     env.engine:OnEvent(event or "COMMODITY_SEARCH_RESULTS_UPDATED", event and watchedKey or 1)
+end
+
+do
+    local env = watchSetup()
+    env.commodities = { { unitPrice = 20, quantity = 4, containsOwnerItem = true, numOwnerItems = 4 } }
+    watchResults(env)
+    local rows = env.engine:VisibleResults()
+    assert(#rows == 1 and rows[1].quantity == 4 and rows[1].price == 80)
+    assert(env.engine.watch and not env.engine.watch.scope and not env.engine:BuyCandidate())
 end
 
 do
