@@ -15,7 +15,7 @@
 ## Category-ruRU: Лоты
 ## Category-zhCN: 拍卖
 ## Category-zhTW: 拍賣
-## Version: 1.60.1.10
+## Version: 1.60.1.11
 ## SavedVariables: ForeverBidWatchDB
 
 Libs\LibStub.lua

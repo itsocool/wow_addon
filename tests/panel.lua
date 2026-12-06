@@ -17,6 +17,12 @@ function methods:SetScript(event, handler) self.scripts[event] = handler end
 function methods:RegisterEvent(event) self.registered[event] = true end
 function methods:UnregisterEvent(event) self.registered[event] = nil end
 function methods:SetEnabled(enabled) self.enabled = enabled end
+function methods:IsEnabled() return self.enabled ~= false end
+function methods:RegisterForClicks(direction) self.clickDirection = direction end
+function methods:SetAttribute(name, value)
+    self.attributes = self.attributes or {}
+    self.attributes[name] = value
+end
 function methods:SetChecked(checked) self.checked = checked end
 function methods:GetChecked() return self.checked end
 function methods:IsShown() return self.shown end
@@ -24,6 +30,7 @@ function methods:IsVisible() return self.shown and (not self.parent or self.pare
 function methods:SetParent(parent) self.parent = parent end
 function methods:GetParent() return self.parent end
 local focused
+function GetCurrentKeyBoardFocus() return focused end
 function methods:SetFocus() focused = self end
 function methods:HasFocus() return focused == self end
 function methods:ClearFocus() if focused == self then focused = nil end end
@@ -102,6 +109,35 @@ ScrollUtil = {
 
 local now, timers, calls, callArgs = 0, {}, {}, {}
 local userInput
+local inCombat, spaceBinding, combatDriver
+function InCombatLockdown() return inCombat end
+function SetOverrideBindingClick(owner, _, key, name, mouseButton)
+    assert(not inCombat and key == "SPACE" and _G[name])
+    spaceBinding = { owner = owner, button = _G[name], mouseButton = mouseButton }
+end
+local function clearBindings(owner)
+    if spaceBinding and spaceBinding.owner == owner then spaceBinding = nil end
+end
+function ClearOverrideBindings(owner)
+    assert(not inCombat)
+    clearBindings(owner)
+end
+function RegisterStateDriver(owner, state, condition)
+    assert(condition == "[combat] combat; nocombat")
+    local snippet = owner.attributes["_onstate-" .. state]
+    local handler = assert(loadstring("return function(self, newstate) " .. snippet .. " end"))()
+    combatDriver = function(value)
+        handler({ ClearBindings = function() clearBindings(owner) end }, value)
+    end
+end
+local function pressSpace(direction)
+    if not spaceBinding then return end
+    local button = spaceBinding.button
+    if not button:IsVisible() or button.clickDirection ~= direction then return end
+    userInput = true
+    button.scripts.OnClick(button, spaceBinding.mouseButton)
+    userInput = nil
+end
 C_Timer = {}
 function C_Timer.After(delay, callback)
     timers[#timers + 1] = { at = now + delay, callback = callback }
@@ -299,8 +335,16 @@ fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.Auction
 local panel = ForeverBidWatchPanel
 assert(panel:GetParent() == AuctionHouseFrame and not panel:IsShown())
 assert(AuctionHouseFrame.BuyFrame:IsShown())
+assert(not spaceBinding)
 click(addonTabLabel)
 assert(panel:IsShown() and not AuctionHouseFrame.BuyFrame:IsShown())
+assert(spaceBinding)
+inCombat = true
+combatDriver("combat")
+assert(not spaceBinding)
+inCombat = false
+fire("PLAYER_REGEN_ENABLED")
+assert(spaceBinding)
 assert(AuctionHouseFrame:GetText() == "포에버 경매장 구매 도우미")
 assert(visibleText("v" .. version):GetParent() == panel)
 local conditions = assert(visibleText("구매 조건")):GetParent()
@@ -408,18 +452,23 @@ assert(lastRow.amount:GetText() == "|Ttest-coins-90:12|t" and lastRow.count:GetT
 lastRow.scripts.OnDoubleClick(lastRow, "LeftButton")
 assert(not calls.StartCommoditiesPurchase)
 assert(#visibleRows(history) == 0 and visibleText("Copper Ore\n다음 구매 3개 · 총액 |Ttest-coins-60:12|t"))
-click("즉시 구매")
+inputs[1]:SetFocus()
+pressSpace("AnyUp")
+inputs[1]:ClearFocus()
+pressSpace("AnyDown")
+assert(not calls.StartCommoditiesPurchase)
+pressSpace("AnyUp")
 assert(#visibleRows(search) == 0 and findButton(stopLabel).enabled)
 assert(#visibleRows(history) == 0 and visibleText("서버 견적을 기다리는 중…", history))
 assert(calls.StartCommoditiesPurchase == 1 and not calls.ConfirmCommoditiesPurchase)
 assert(callArgs.StartCommoditiesPurchase[1] == 2770 and callArgs.StartCommoditiesPurchase[2] == 3)
 click("Other")
-assert(not panel:IsShown())
+assert(not panel:IsShown() and not spaceBinding)
 fire("COMMODITY_PRICE_UPDATED", 20, 60)
 assert(calls.CancelCommoditiesPurchase == 1 and not calls.ConfirmCommoditiesPurchase)
 click(addonTabLabel)
 fire("AUCTION_HOUSE_CLOSED")
-assert(not ForeverBidWatchPanel:IsShown() and not calls.ConfirmCommoditiesPurchase)
+assert(not ForeverBidWatchPanel:IsShown() and not spaceBinding and not calls.ConfirmCommoditiesPurchase)
 commodityResults = originalCommodityResults
 
 -- A saved variable from the previous version has no quantity or selected ID.

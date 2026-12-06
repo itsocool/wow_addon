@@ -596,11 +596,39 @@ local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
     if engine.watch then engine:Stop(true) end
 end)
 stop:SetEnabled(false)
-local instant = button(search, "즉시 구매", 101, 417, -7, function()
+local function buyInstant()
     historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
     selected = nil
     engine:BuyAll(ForeverBidWatchDB.watches)
+end
+local instant = button(search, "즉시 구매", 101, 417, -7, buyInstant)
+
+local shortcutName = addonName .. "InstantBuyShortcut"
+local shortcut = CreateFrame("Button", shortcutName, panel)
+shortcut:RegisterForClicks("AnyUp")
+shortcut:SetScript("OnClick", function(_, _, down)
+    if not down and engine and engine.open and panel:IsVisible() and instant:IsEnabled()
+        and not InCombatLockdown() and not GetCurrentKeyBoardFocus() then
+        buyInstant()
+    end
 end)
+
+local shortcutOwner
+local function updateBuyShortcut()
+    if InCombatLockdown() then return end
+    if engine and engine.open and panel:IsVisible() then
+        if not shortcutOwner then
+            shortcutOwner = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
+            -- Only a secure handler can release the override when combat starts.
+            shortcutOwner:SetAttribute("_onstate-combat", [[ if newstate == "combat" then self:ClearBindings() end ]])
+            RegisterStateDriver(shortcutOwner, "combat", "[combat] combat; nocombat")
+        end
+        SetOverrideBindingClick(shortcutOwner, true, "SPACE", shortcutName, "LeftButton")
+    elseif shortcutOwner then
+        ClearOverrideBindings(shortcutOwner)
+    end
+end
+
 local prepare = button(purchase, "구매 확인", 111, 328, -10, function()
     local order = engine.order
     if order then
@@ -704,6 +732,7 @@ events:RegisterEvent("AUCTION_HOUSE_SHOW")
 events:RegisterEvent("AUCTION_HOUSE_CLOSED")
 events:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
 events:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
 for _, event in ipairs({
     "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "AUCTION_HOUSE_BROWSE_FAILURE",
     "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
@@ -716,12 +745,14 @@ for _, event in ipairs({
 end
 
 panel:SetScript("OnHide", function()
+    updateBuyShortcut()
     for _, input in ipairs(conditionInputs) do input:ClearFocus() end
     quantity:ClearFocus()
     if engine then engine:Stop() end
 end)
 panel:SetScript("OnShow", function()
     if engine then restoreCondition() end
+    updateBuyShortcut()
 end)
 
 local function insertItemLink(link)
@@ -759,9 +790,12 @@ events:SetScript("OnEvent", function(self, event, value, other)
         self:UnregisterEvent("ADDON_LOADED")
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
         if value == Enum.PlayerInteractionType.Auctioneer then attachTab() end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        updateBuyShortcut()
     elseif engine and event == "AUCTION_HOUSE_SHOW" then
         attachTab()
         if not engine:Open() then return end
+        updateBuyShortcut()
         selected = nil
         resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
         historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
