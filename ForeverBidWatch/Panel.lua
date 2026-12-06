@@ -283,7 +283,26 @@ local function resultCandidate(condition, data)
     return candidate
 end
 
-local historyList = makeList(history, 514, -53, 3, 246, 128)
+local scrollWidth = 492
+local function makeScrollList(parent, height)
+    local list = CreateFrame("Frame", nil, parent, "WowScrollBoxList")
+    list:SetPoint("TOPLEFT", 8, -53)
+    list:SetSize(scrollWidth, height)
+    local scrollBar = CreateFrame("EventFrame", nil, parent, "MinimalScrollBar")
+    scrollBar:SetPoint("TOPLEFT", 506, -54)
+    scrollBar:SetHeight(height - 2)
+    local empty = text(parent, 8, -71, scrollWidth, "GameFontDisable")
+    empty:SetJustifyH("CENTER")
+    return list, scrollBar, empty
+end
+
+local historyRowCount = 4
+local historyList, historyScrollBar, historyEmpty = makeScrollList(history, historyRowCount * rowHeight)
+local clearHistory = button(history, "모두 삭제", 90, 426, -7, function()
+    historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
+    engine:ClearPurchaseResults()
+end)
+clearHistory:SetEnabled(false)
 
 local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX)
     band(parent, 8, -33, 514, 19)
@@ -295,8 +314,8 @@ local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX)
 end
 
 listHeader(search, 265, 151, "가격", 448)
-listHeader(history, 246, 128, "총액", 376)
-local historyStateHeader = text(history, 430, -36, 84, "GameFontNormalSmall")
+listHeader(history, 216, 116, "총액", 340)
+local historyStateHeader = text(history, 404, -36, 96, "GameFontNormalSmall")
 historyStateHeader:SetJustifyH("CENTER")
 historyStateHeader:SetText("상태")
 
@@ -309,7 +328,7 @@ local function buyResult(row, mouseButton)
         if condition.id == listing.id then
             local candidate = resultCandidate(condition, listing)
             if candidate then
-                historyList.page = 1
+                historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
                 engine:BuyOffer(candidate)
             end
             return
@@ -317,15 +336,7 @@ local function buyResult(row, mouseButton)
     end
 end
 
-local resultWidth, resultHeight = 492, 6 * rowHeight
-local resultList = CreateFrame("Frame", nil, search, "WowScrollBoxList")
-resultList:SetPoint("TOPLEFT", 8, -53)
-resultList:SetSize(resultWidth, resultHeight)
-local resultScrollBar = CreateFrame("EventFrame", nil, search, "MinimalScrollBar")
-resultScrollBar:SetPoint("TOPLEFT", 506, -54)
-resultScrollBar:SetHeight(resultHeight - 2)
-local resultsEmpty = text(search, 8, -71, resultWidth, "GameFontDisable")
-resultsEmpty:SetJustifyH("CENTER")
+local resultList, resultScrollBar, resultsEmpty = makeScrollList(search, 6 * rowHeight)
 
 local function bindResultRow(row, data)
     if row.data ~= data then row.clickedResult = nil end
@@ -341,7 +352,7 @@ local resultView = CreateScrollBoxListLinearView()
 resultView:SetElementExtent(rowHeight)
 resultView:SetElementInitializer("Button", function(row, data)
     if not row.count then
-        row.stripe = band(row, 0, 0, resultWidth, rowHeight)
+        row.stripe = band(row, 0, 0, scrollWidth, rowHeight)
         setupRow(row, 265, 151)
         row.count = text(row, 448, -4, 44, "GameFontHighlightSmall")
         row:SetScript("OnClick", function(self)
@@ -374,11 +385,52 @@ local function showResults(entries, emptyMessage)
     resultList:SetDataProvider(CreateDataProvider(entries), ScrollBoxConstants.RetainScrollPosition)
 end
 
-for _, row in ipairs(historyList.rows) do
-    row.count = text(row, 376, -4, 52, "GameFontHighlightSmall")
-    row.count:SetJustifyH("CENTER")
-    row.state = text(row, 420, -4, 94, "GameFontHighlightSmall")
-    row.state:SetJustifyH("CENTER")
+local function bindHistoryRow(row, data)
+    bindRow(row, data)
+    row.stripe:SetShown(row:GetOrderIndex() % 2 == 1)
+    local complete = data.status == "완료"
+    local missing = data.status == "실패" and "—" or "미확인"
+    row.amount:SetText(data.total and price(data.total) or missing)
+    row.count:SetText(data.quantity and tostring(data.quantity) or missing)
+    row.selection:Hide()
+    row.state:SetText(complete and data.status or data.reason or data.status or "")
+    if complete then
+        row.state:SetTextColor(0.51, 0.85, 0.48)
+    else
+        row.state:SetTextColor(1, 0.8, 0.49)
+    end
+end
+
+local historyView = CreateScrollBoxListLinearView()
+historyView:SetElementExtent(rowHeight)
+historyView:SetElementInitializer("Button", function(row, data)
+    if not row.count then
+        row.stripe = band(row, 0, 0, scrollWidth, rowHeight)
+        setupRow(row, 216, 116)
+        row.count = text(row, 340, -4, 50, "GameFontHighlightSmall")
+        row.count:SetJustifyH("CENTER")
+        row.state = text(row, 396, -4, 96, "GameFontHighlightSmall")
+        row.state:SetJustifyH("CENTER")
+    end
+    bindHistoryRow(row, data)
+end)
+ScrollUtil.InitScrollBoxListWithScrollBar(historyList, historyScrollBar, historyView)
+
+local displayedReceipts, displayedReceiptCount
+local function showHistory(note)
+    local receipts = engine.quickResults
+    local count = #receipts
+    historyEmpty:SetText(note or "아직 구매 결과가 없습니다.")
+    historyEmpty:SetShown(count == 0)
+    clearHistory:SetEnabled(count > 0)
+    if receipts == displayedReceipts and count == displayedReceiptCount then
+        historyList:ForEachFrame(bindHistoryRow)
+        return
+    end
+    displayedReceipts, displayedReceiptCount = receipts, count
+    local rows = {}
+    for index, receipt in ipairs(receipts) do rows[index] = receipt end
+    historyList:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants.RetainScrollPosition)
 end
 
 local function conditionsChanged(message)
@@ -538,7 +590,8 @@ local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
 end)
 stop:SetEnabled(false)
 local instant = button(search, "즉시 구매", 101, 417, -7, function()
-    historyList.page, selected = 1, nil
+    historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
+    selected = nil
     engine:BuyAll(ForeverBidWatchDB.watches)
 end)
 local prepare = button(purchase, "구매 확인", 111, 328, -10, function()
@@ -620,24 +673,14 @@ render = function()
     showResults(listings, engine.scan and "검색 중…" or "표시할 매물이 없습니다.")
 
     local purchaseNote = engine.purchaseNote
-    historyList.previous:SetShown(not purchaseNote)
-    historyList.next:SetShown(not purchaseNote)
-    historyList.counter:SetShown(not purchaseNote)
-    showList(historyList, purchaseNote and {} or engine.quickResults, purchaseNote or "아직 구매 결과가 없습니다.", function(row, data)
-        local missing = data.status == "실패" and "—" or "미확인"
-        row.amount:SetText(data.total and price(data.total) or missing)
-        row.count:SetText(data.quantity and tostring(data.quantity) or missing)
-        row.selection:Hide()
-        row.state:SetText(data.status == "완료" and data.status or data.reason or data.status or "")
-        if data.status == "완료" then
-            row.state:SetTextColor(0.51, 0.85, 0.48)
-        else
-            row.state:SetTextColor(1, 0.8, 0.49)
-        end
-    end)
+    showHistory(purchaseNote)
     showPurchase(order, candidate)
     local message = engine.message or ""
-    status:SetText(message ~= purchaseNote and ((engine.partial and "일부 결과 · " or "") .. message) or "")
+    if purchaseNote and #engine.quickResults > 0 then
+        status:SetText(purchaseNote)
+    else
+        status:SetText(message ~= purchaseNote and ((engine.partial and "일부 결과 · " or "") .. message) or "")
+    end
 end
 
 local function hookRequests(names, commodityAction)
@@ -714,7 +757,7 @@ events:SetScript("OnEvent", function(self, event, value, other)
         if not engine:Open() then return end
         selected = nil
         resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
-        historyList.page = 1
+        historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
         render()
     elseif engine and event == "AUCTION_HOUSE_CLOSED" then
         engine:Close()

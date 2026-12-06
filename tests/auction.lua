@@ -161,6 +161,10 @@ do
     env.engine:Close()
     local unanswered = env.engine.quickResults[1]
     assert(unanswered.status == "확인 필요" and unanswered.quantity == nil and unanswered.total == nil)
+    env.engine:ClearPurchaseResults()
+    assert(#env.engine.quickResults == 0 and env.engine:IsPurchasePending(result))
+    env.engine:OnEvent("COMMODITY_PURCHASED", result.id, 1)
+    assert(#env.engine.quickResults == 0 and not env.engine:IsPurchasePending(result))
 end
 
 do

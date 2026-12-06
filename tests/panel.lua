@@ -277,7 +277,7 @@ end
 local function visibleText(label, pane)
     for _, frame in ipairs(frames) do
         if frame.kind == "FontString" and frame.text == label and frame:IsVisible()
-            and (not pane or frame:GetParent():GetParent() == pane) then return frame end
+            and (not pane or frame:GetParent() == pane or frame:GetParent():GetParent() == pane) then return frame end
     end
 end
 local function visibleRows(pane)
@@ -601,7 +601,8 @@ fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 assert(findButton("즉시 구매").enabled and findButton(stopLabel).enabled and #visibleRows(history) > 0)
 click("즉시 구매")
 assert(#visibleRows(search) == 0 and callArgs.StartCommoditiesPurchase[2] == 3)
-assert(#visibleRows(history) == 0 and visibleText("서버 견적을 기다리는 중…", history))
+assert(#visibleRows(history) > 0 and visibleText("서버 견적을 기다리는 중…"))
+assert(not visibleText("서버 견적을 기다리는 중…", history))
 fire("COMMODITY_PRICE_UPDATED", 20, 60)
 assert(#visibleRows(history) > 0 and not visibleText("서버 견적을 기다리는 중…", history))
 fire("COMMODITY_PURCHASE_SUCCEEDED")
@@ -617,8 +618,42 @@ GameTooltip = {
 latestReceipt.scripts.OnEnter(latestReceipt)
 assert(tooltipLines[2] == "요청 수량 3개" and tooltipLines[3] == "요청 총액 |Ttest-coins-60:12|t")
 assert(findButton(stopLabel).enabled and calls.ConfirmCommoditiesPurchase == 3)
+fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 click(stopLabel)
 assert(not visibleText("검색 중…"))
+
+local refreshedListing = visibleRows(search)[1]
+refreshedListing.scripts.OnClick(refreshedListing)
+inputs[6]:SetNumber(6)
+click("구매 확인")
+local receipts = visibleRows(history)
+assert(#receipts > 0 and visibleText("구매 가능 범위에서 수량을 입력하세요."), "Validation must leave purchase results visible")
+assert(not visibleText("구매 가능 범위에서 수량을 입력하세요.", history))
+local historyScroll = receipts[1]:GetParent()
+assert(historyScroll:GetDataProviderSize() > #receipts)
+local newest = receipts[1].data
+historyScroll:ScrollToEnd()
+assert(visibleRows(history)[1].data ~= newest)
+for _, frame in ipairs(frames) do
+    assert(frame:GetParent() ~= history or (frame.text ~= "‹" and frame.text ~= "›"))
+end
+
+click("구매 감시 시작")
+local savedCount = #ForeverBidWatchDB.watches
+click("모두 삭제")
+assert(historyScroll:GetDataProviderSize() == 0 and #visibleRows(history) == 0)
+assert(visibleText("아직 구매 결과가 없습니다.", history) and not findButton("모두 삭제").enabled)
+assert(findButton(stopLabel).enabled and #ForeverBidWatchDB.watches == savedCount)
+advance(1)
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+advance(1)
+fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
+click("즉시 구매")
+fire("COMMODITY_PRICE_UPDATED", 20, 100)
+assert(historyScroll:GetDataProviderSize() == 0)
+fire("COMMODITY_PURCHASE_SUCCEEDED")
+advance(0.66)
+assert(historyScroll:GetDataProviderSize() == 1 and visibleRows(history)[1].state:GetText() == "완료")
 
 pcall = luaPcall
 print("Panel workflow tests passed")

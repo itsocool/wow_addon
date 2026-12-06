@@ -50,6 +50,11 @@ function Auction:UpdatePurchase(message)
     self:Update(message)
 end
 
+function Auction:ClearPurchaseResults()
+    self.quickResults = {}
+    self:Update()
+end
+
 function Auction:Call(method, ...)
     local internal = self.internal
     self.internal = method
