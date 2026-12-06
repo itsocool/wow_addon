@@ -69,6 +69,9 @@ end
 
 local conditions = section("구매 조건", 228, 440, 7, -7)
 local search = section("검색 결과", 530, 261, 243, -7)
+local searchActivity = text(search, 361, -13, 56, "GameFontNormalSmall")
+searchActivity:SetText("검색 중…")
+searchActivity:Hide()
 local history = section("구매 결과", 530, 171, 243, -276)
 local status = text(panel, 15, -454, 750)
 status:SetMaxLines(2)
@@ -181,7 +184,7 @@ local targetInput = editBox(conditions, 54, 75, -380, false, 16)
 local keepWatching = CreateFrame("CheckButton", addonName .. "KeepWatching", conditions, "UICheckButtonTemplate")
 keepWatching:SetSize(24, 24)
 keepWatching:SetPoint("TOPLEFT", 134, -380)
-text(conditions, 159, -386, 59, "GameFontNormalSmall"):SetText("계속 감시")
+text(conditions, 159, -386, 59, "GameFontNormalSmall"):SetText("목표 반복")
 local conditionInputs = { itemInput, goldInput, silverInput, copperInput, targetInput }
 
 local purchase = CreateFrame("Frame", nil, search)
@@ -290,8 +293,10 @@ historyStateHeader:SetJustifyH("CENTER")
 historyStateHeader:SetText("상태")
 
 local function buyResult(row, mouseButton)
-    local listing = row.data
-    if mouseButton ~= "LeftButton" or not listing or not panel:IsVisible() then return end
+    if mouseButton ~= "LeftButton" then return end
+    local listing = row.clickedResult
+    row.clickedResult = nil
+    if not listing or listing ~= row.data or not panel:IsVisible() then return end
     for _, condition in ipairs(ForeverBidWatchDB.watches) do
         if condition.id == listing.id then
             local candidate = resultCandidate(condition, listing)
@@ -315,6 +320,7 @@ local resultsEmpty = text(search, 8, -71, resultWidth, "GameFontDisable")
 resultsEmpty:SetJustifyH("CENTER")
 
 local function bindResultRow(row, data)
+    if row.data ~= data then row.clickedResult = nil end
     bindRow(row, data)
     row.stripe:SetShown(row:GetOrderIndex() % 2 == 1)
     row.amount:SetText(price(math.ceil(data.unitPrice)))
@@ -328,8 +334,12 @@ resultView:SetElementExtent(rowHeight)
 resultView:SetElementInitializer("Button", function(row, data)
     if not row.count then
         row.stripe = band(row, 0, 0, resultWidth, rowHeight)
-        setupRow(row, 265, 151, selectResult)
+        setupRow(row, 265, 151)
         row.count = text(row, 448, -4, 44, "GameFontHighlightSmall")
+        row:SetScript("OnClick", function(self)
+            self.clickedResult = self.data
+            selectResult(self.data)
+        end)
         row:SetScript("OnDoubleClick", buyResult)
     end
     bindResultRow(row, data)
@@ -515,7 +525,7 @@ local start = button(search, "구매 감시 시작", 122, 104, -7, function()
     })
 end)
 local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
-    if engine.watch then engine:Stop() end
+    if engine.watch then engine:Stop(true) end
 end)
 stop:SetEnabled(false)
 local instant = button(search, "즉시 구매", 101, 417, -7, function()
@@ -586,13 +596,15 @@ render = function()
     if not engine or not ForeverBidWatchDB then return end
     local order, busy = engine.order, not not isBusy()
     local candidate = engine:GetBatchCandidate(ForeverBidWatchDB.watches)
+    local job = engine.scan and engine.scan.watched and engine.scan.job
+    searchActivity:SetShown(job and job.sent == true or false)
     save:SetEnabled(not busy)
     keepWatching:SetEnabled(not busy)
     newCondition:SetEnabled(not busy)
     remove:SetEnabled(not busy and editing ~= nil)
     favorites:SetEnabled(not busy and not engine.unanswered)
     findItem:SetEnabled(not busy and not engine.unanswered)
-    start:SetEnabled(not busy and editing ~= nil and not engine.unanswered and not engine.uncertain)
+    start:SetEnabled(not busy and editing ~= nil and not engine.unanswered)
     stop:SetEnabled(engine.watch ~= nil)
     instant:SetEnabled(candidate ~= nil)
 

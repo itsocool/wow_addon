@@ -307,6 +307,38 @@ local function watchResults(env, event)
 end
 
 do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:GetCandidate().total == 40)
+    env:advance(0.64)
+    assert(env:count("SendSearchQuery") == 1)
+    env:advance(0.02)
+    assert(env:count("SendSearchQuery") == 2, "A buyable result must still be refreshed after 650 ms")
+    assert(env.engine:VisibleResults()[1].unitPrice == 20 and env.engine:BuyCandidate())
+    env.commodities = { { unitPrice = 15, quantity = 4 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:VisibleResults()[1].unitPrice == 15 and not env.engine:GetCandidate())
+
+    env:advance(0.65)
+    assert(env:count("SendSearchQuery") == 3)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    env:advance(0.65)
+    assert(env:count("SendSearchQuery") == 4)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    assert(env.engine.watch.remaining == 0 and not env.engine:GetCandidate())
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    env:advance(0.65)
+    assert(env:count("SendSearchQuery") == 5)
+    env.engine:Stop()
+    assert(env.engine:VisibleResults()[1].unitPrice == 15, "Stopping a refresh must retain the last complete results")
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    env:advance(2)
+    assert(env:count("SendSearchQuery") == 5)
+end
+
+do
     local env = watchSetup()
     env.commodities = { { unitPrice = 20, quantity = 4, containsOwnerItem = true, numOwnerItems = 4 } }
     watchResults(env)
@@ -350,7 +382,7 @@ do
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 80)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 4)
-    assert(not env.engine.watch and watch.remaining == 0)
+    assert(env.engine.watch == watch and watch.remaining == 0)
     assert(not env.engine:GetCandidate(watch.condition))
 end
 
@@ -425,7 +457,7 @@ do
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
     env.commodities = {}
     watchResults(env)
-    assert(not env.engine.watch)
+    assert(env.engine.watch and not env.engine:BuyCandidate())
 end
 
 do
@@ -465,7 +497,7 @@ do
     assert(env.engine.watch.candidate.result.auctionID == 2)
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)
-    assert(not env.engine.watch)
+    assert(env.engine.watch and not env.engine:BuyCandidate())
 end
 
 do
@@ -486,7 +518,19 @@ do
     env.money = 39
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     assert(env:count("ConfirmCommoditiesPurchase") == 0)
-    assert(env.engine.quickResults[1].reason == "잔액 부족" and not env.engine.watch)
+    assert(env.engine.quickResults[1].reason == "잔액 부족" and env.engine.watch)
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:Stop(true)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    env:advance(2)
+    assert(not env.engine.watch and env:count("SendSearchQuery") == 1)
+    assert(env.engine.quickResults[1].status == "완료")
 end
 
 do
@@ -511,15 +555,20 @@ do
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 42)
     env:advance(10)
-    assert(env.engine.quickResults[1].status == "확인 필요" and not env.engine.watch)
+    assert(env.engine.quickResults[1].status == "확인 필요" and env.engine.watch)
     assert(env.engine.quickResults[1].message:find("가격이 바뀌어", 1, true))
     assert(env:count("ConfirmCommoditiesPurchase") == 1 and env:count("SendBrowseQuery") == 1)
-    assert(not env.engine:StartWatch({ id = 1, name = "Ore", cap = 25 }))
     env.engine:OnEvent("COMMODITY_PURCHASED", 99, 1)
     assert(env.engine.quickResults[1].status == "확인 필요")
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
     assert(env.engine.quickResults[1].status == "확인 필요")
-    assert(not env.engine.watch and env:count("SendBrowseQuery") == 1)
+    assert(env.engine.watch and env.engine.scan and env:count("SendBrowseQuery") == 1)
+    assert(env:count("SendSearchQuery") == 3, "A timed-out watch query must be retried")
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine.scan and not env.engine.unanswered)
+    assert(env.engine.watch and #env.engine:VisibleResults() == 1 and not env.engine:BuyCandidate())
+    env:advance(1)
+    assert(env:count("SendSearchQuery") == 4 and env:count("ConfirmCommoditiesPurchase") == 1)
 end
 
 do
@@ -528,9 +577,10 @@ do
         if method == "SendBrowseQuery" then env.engine:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
     end
     env:advance(1)
-    assert(not env.engine.watch and not env.engine.scan and not env.engine.unanswered)
+    assert(env.engine.watch and env.engine.scan and not env.engine.unanswered)
     env.onCall = nil
-    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = 25 }))
+    env:advance(1)
+    assert(env:count("SendBrowseQuery") == 2)
 end
 
 do
