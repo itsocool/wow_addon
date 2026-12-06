@@ -613,10 +613,11 @@ shortcut:SetScript("OnClick", function(_, _, down)
     end
 end)
 
-local shortcutOwner
+local shortcutOwner, shortcutBound
 local function updateBuyShortcut()
     if InCombatLockdown() then return end
-    if engine and engine.open and panel:IsVisible() then
+    local shouldBind = engine and engine.open and panel:IsVisible() and instant:IsEnabled()
+    if shouldBind and not shortcutBound then
         if not shortcutOwner then
             shortcutOwner = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
             -- Only a secure handler can release the override when combat starts.
@@ -624,8 +625,10 @@ local function updateBuyShortcut()
             RegisterStateDriver(shortcutOwner, "combat", "[combat] combat; nocombat")
         end
         SetOverrideBindingClick(shortcutOwner, true, "SPACE", shortcutName, "LeftButton")
-    elseif shortcutOwner then
+        shortcutBound = true
+    elseif not shouldBind and shortcutBound then
         ClearOverrideBindings(shortcutOwner)
+        shortcutBound = nil
     end
 end
 
@@ -689,6 +692,7 @@ render = function()
     start:SetEnabled(not busy and editing ~= nil and not engine.unanswered)
     stop:SetEnabled(engine.watch ~= nil)
     instant:SetEnabled(candidate ~= nil)
+    updateBuyShortcut()
 
     showList(conditionList, ForeverBidWatchDB.watches, "등록된 구매 조건이 없습니다.", function(row, data)
         row.amount:SetText(price(data.cap))
@@ -752,7 +756,6 @@ panel:SetScript("OnHide", function()
 end)
 panel:SetScript("OnShow", function()
     if engine then restoreCondition() end
-    updateBuyShortcut()
 end)
 
 local function insertItemLink(link)
@@ -791,11 +794,11 @@ events:SetScript("OnEvent", function(self, event, value, other)
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
         if value == Enum.PlayerInteractionType.Auctioneer then attachTab() end
     elseif event == "PLAYER_REGEN_ENABLED" then
+        shortcutBound = nil
         updateBuyShortcut()
     elseif engine and event == "AUCTION_HOUSE_SHOW" then
         attachTab()
         if not engine:Open() then return end
-        updateBuyShortcut()
         selected = nil
         resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
         historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
