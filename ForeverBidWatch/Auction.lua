@@ -20,6 +20,27 @@ local function buyoutEligible(row, cap)
     return hasBuyout(row) and row.buyoutAmount <= cap and not row.containsOwnerItem and not row.containsAccountItem
 end
 
+local function sellers(row, excludePlayer)
+    local name, listed, playerListed = nil, 0, false
+    for _, owner in ipairs(row.owners or {}) do
+        if excludePlayer and owner == "player" then
+            playerListed = true
+        elseif owner ~= "" then
+            name = name or (owner == "player" and (AUCTION_HOUSE_SELLER_YOU or "나") or owner)
+            listed = listed + 1
+        end
+    end
+    local total = row.totalNumberOfOwners or listed
+    if excludePlayer and (playerListed or row.containsOwnerItem) then total = total - 1 end
+    return name, math.max(listed, total)
+end
+
+local function sellerLabel(name, count)
+    if name and count > 1 then return string.format("%s 외 %d명", name, count - 1) end
+    if name then return name end
+    if count > 0 then return string.format("%d명", count) end
+end
+
 local function cheaper(a, b)
     if a.price == b.price then return (a.auctionID or a.id) < (b.auctionID or b.id) end
     return a.price < b.price
@@ -342,14 +363,22 @@ function Auction:CommodityRows(id, cap)
             rows[#rows + 1] = {
                 id = id, unitPrice = row.unitPrice, quantity = row.quantity,
                 price = row.unitPrice * row.quantity, available = buyable, buyable = buyable > 0,
+                seller = sellerLabel(sellers(row)),
             }
             if buyable > 0 then
-                tiers[#tiers + 1] = { unitPrice = row.unitPrice, quantity = buyable }
+                local name, count = sellers(row, true)
+                tiers[#tiers + 1] = {
+                    unitPrice = row.unitPrice, quantity = buyable, index = index,
+                    seller = sellerLabel(name, count), owner = count == 1 and name or nil,
+                }
                 available = available + buyable
             end
         end
     end
-    table.sort(tiers, function(a, b) return a.unitPrice < b.unitPrice end)
+    table.sort(tiers, function(a, b)
+        if a.unitPrice == b.unitPrice then return a.index < b.index end
+        return a.unitPrice < b.unitPrice
+    end)
     return rows, tiers, available
 end
 
@@ -455,7 +484,7 @@ function Auction:DetailResults(scan, job, commodity)
                         id = watch.id, key = key, name = watch.name, cap = watch.cap, link = row.itemLink,
                         auctionID = row.auctionID, quantity = row.quantity, price = row.buyoutAmount,
                         unitPrice = row.buyoutAmount / row.quantity,
-                        buyable = buyoutEligible(row, watch.cap),
+                        buyable = buyoutEligible(row, watch.cap), seller = sellerLabel(sellers(row)),
                     }
                 end
             end
@@ -516,6 +545,30 @@ function Auction:ApplyWatchPurchase(watch, order, confirmed)
     return true
 end
 
+local function purchaseSeller(order, quantity)
+    local result = order.result
+    if not result.commodity then return result.seller end
+    if order.priceChanged or order.total ~= order.estimate then return end
+    local quantities, count, lead = {}, 0, nil
+    for _, tier in ipairs(result.tiers) do
+        local owner = tier.owner
+        if not owner then
+            -- A grouped row lists owners without their individual quantities.
+            if count == 0 and quantity == tier.quantity then return tier.seller end
+            return
+        end
+        local take = math.min(tier.quantity, quantity)
+        if not quantities[owner] then count = count + 1 end
+        quantities[owner] = (quantities[owner] or 0) + take
+        if not lead or quantities[owner] > quantities[lead]
+            or (quantities[owner] == quantities[lead] and owner < lead) then
+            lead = owner
+        end
+        quantity = quantity - take
+        if quantity == 0 then return sellerLabel(lead, count) end
+    end
+end
+
 function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     local order = self.order
     if not order then return end
@@ -537,6 +590,7 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
         local receipt = {
             id = result.id, name = result.name, link = result.link, quantity = quantity,
             total = total, status = outcome, message = message, reason = reason,
+            seller = purchaseSeller(order, quantity or order.quantity), sellerEstimated = result.commodity,
             requestedUnitPrice = math.ceil(requestedTotal / order.quantity),
             requestedQuantity = order.quantity, requestedTotal = requestedTotal,
         }
@@ -935,6 +989,7 @@ end
 function Auction:FinishPendingPurchase(key, pending, quantity)
     local receipt = pending.receipt
     receipt.quantity, receipt.status, receipt.message = quantity, "완료", "지연된 구매 완료 응답을 받았습니다."
+    receipt.seller = purchaseSeller(pending, quantity or pending.quantity)
     if not quantity then
         self.commoditySuccessOnly[receipt.id] = true
         receipt.reason = "수량 미확인"

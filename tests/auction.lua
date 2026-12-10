@@ -70,10 +70,10 @@ local function setup()
     return env
 end
 
-local function commoditySearch(env)
+local function commoditySearch(env, listings)
     local key = { itemID = 1, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
     env.browse = { { itemKey = key } }
-    env.commodities = {
+    env.commodities = listings or {
         { unitPrice = 661, quantity = 100, numOwnerItems = 0 },
         { unitPrice = 80, quantity = 3, numOwnerItems = 1 },
         { unitPrice = 100, quantity = 5, numOwnerItems = 0 },
@@ -88,6 +88,25 @@ local function commoditySearch(env)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(not env.engine.scan)
     return env.engine.results[1]
+end
+
+do
+    local env = setup()
+    local result = commoditySearch(env, {
+        { unitPrice = 10, quantity = 2, owners = { "Rae" }, totalNumberOfOwners = 1 },
+        { unitPrice = 20, quantity = 4, owners = { "Bo" }, totalNumberOfOwners = 1 },
+        { unitPrice = 30, quantity = 3, owners = { "Rae" }, totalNumberOfOwners = 1 },
+        { unitPrice = 40, quantity = 2, owners = { "Ceci" }, totalNumberOfOwners = 1 },
+        { unitPrice = 50, quantity = 10, owners = { "Dee" }, totalNumberOfOwners = 1 },
+    })
+    assert(env.engine:Prepare(result, 10))
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 23, 230)
+    assert(env.engine:Confirm())
+    env:advance(8.1)
+    local receipt = env.engine.quickResults[1]
+    assert(receipt.seller == "Rae 외 2명", "The seller with the largest combined quantity leads the estimate")
+    env.engine:OnEvent("COMMODITY_PURCHASED", result.id, 9)
+    assert(receipt.seller == "Rae 외 1명", "A late partial fill updates the seller estimate")
 end
 
 do

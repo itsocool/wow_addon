@@ -181,7 +181,7 @@ C_Item = {
     GetItemIconByID = function() return 134400 end,
     RequestLoadItemDataByID = noop,
 }
-local commodityResults = { { unitPrice = 20, quantity = 5 } }
+local commodityResults = { { unitPrice = 20, quantity = 5, owners = { "CopperSmith" }, totalNumberOfOwners = 1 } }
 C_AuctionHouse = {
     GetBrowseResults = function() return { { itemKey = key } } end,
     GetNumCommoditySearchResults = function() return #commodityResults end,
@@ -414,8 +414,9 @@ assert(inputs[1]:GetText() == "Copper Ore")
 local originalCommodityResults = commodityResults
 commodityResults = {
     { unitPrice = 50, quantity = 1, containsAccountItem = true },
-    { unitPrice = 20, quantity = 4, containsOwnerItem = true, numOwnerItems = 1 },
-    { unitPrice = 20, quantity = 2 },
+    { unitPrice = 20, quantity = 4, containsOwnerItem = true, numOwnerItems = 1,
+        owners = { "player", "Miner" }, totalNumberOfOwners = 3 },
+    { unitPrice = 20, quantity = 2, owners = { "CopperSmith" }, totalNumberOfOwners = 1 },
     { unitPrice = 90, quantity = 2 },
     { unitPrice = 101, quantity = 1 },
     { unitPrice = 30, quantity = 8 },
@@ -448,6 +449,9 @@ end
 assert(watchedRows[1].amount:GetText() == "|Ttest-coins-20:12|t" and watchedRows[1].count:GetText() == "2")
 assert(watchedRows[2].amount:GetText() == "|Ttest-coins-20:12|t" and watchedRows[2].count:GetText() == "4")
 assert(watchedRows[3].amount:GetText() == "|Ttest-coins-30:12|t" and watchedRows[3].count:GetText() == "8")
+assert(visibleText("판매자", search) and visibleText("판매자", history))
+assert(watchedRows[1].seller:GetText() == "CopperSmith" and watchedRows[2].seller:GetText() == "나 외 2명")
+assert(watchedRows[3].seller:GetText() == "미확인")
 assert(not watchedRows[5].enabled)
 results:ScrollToEnd()
 local lastRow = visibleRows(search)[6]
@@ -516,11 +520,12 @@ assert(#visibleRows(history) == 0 and not visibleText("서버 견적을 확인�
 fire("COMMODITY_PURCHASED", 2770, 5)
 assert(visibleText("구매 완료") and visibleRows(history)[1].amount:GetText() == "|Ttest-coins-20:12|t")
 assert(visibleRows(history)[1].count:GetText() == "5")
+assert(visibleRows(history)[1].seller:GetText() == "CopperSmith")
 assert(findButton(stopLabel).enabled == false)
 
 -- A double-click buys only the clicked row, even when another row is cheaper.
 local gear = {
-    { auctionID = 7, buyoutAmount = 60, quantity = 1 },
+    { auctionID = 7, buyoutAmount = 60, quantity = 1, owners = { "GearSmith" }, totalNumberOfOwners = 1 },
     { auctionID = 8, buyoutAmount = 35, quantity = 2 },
     { auctionID = 9, buyoutAmount = 130, quantity = 1 },
 }
@@ -536,6 +541,7 @@ local matches = visibleRows(search)
 assert(#matches == 2 and #visibleRows(history) == 1)
 local chosen = matches[2]
 assert(chosen.data.auctionID == 7)
+assert(chosen.seller:GetText() == "GearSmith")
 chosen.scripts.OnClick(chosen)
 assert(not calls.PlaceBid)
 assert(not visibleText("검색 중…"))
@@ -565,6 +571,7 @@ userInput = nil
 assert(calls.PlaceBid == 1 and callArgs.PlaceBid[1] == 7 and callArgs.PlaceBid[2] == 55)
 fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 7)
 assert(visibleRows(history)[1].count:GetText() == "1")
+assert(visibleRows(history)[1].seller:GetText() == "GearSmith")
 assert(findButton(stopLabel).enabled and not findButton("구매 감시 시작").enabled)
 table.remove(gear, 1)
 advance(1)
