@@ -92,8 +92,17 @@ end
 
 do
     local env = setup()
+    local ownerReads = 0
+    local firstRow = setmetatable({ unitPrice = 10, quantity = 2, totalNumberOfOwners = 1 }, {
+        __index = function(_, key)
+            if key == "owners" then
+                ownerReads = ownerReads + 1
+                return { "Rae" }
+            end
+        end,
+    })
     local result = commoditySearch(env, {
-        { unitPrice = 10, quantity = 2, owners = { "Rae" }, totalNumberOfOwners = 1 },
+        firstRow,
         { unitPrice = 20, quantity = 4, owners = { "Bo" }, totalNumberOfOwners = 1 },
         { unitPrice = 30, quantity = 3, owners = { "Rae" }, totalNumberOfOwners = 1 },
         { unitPrice = 40, quantity = 2, owners = { "Ceci" }, totalNumberOfOwners = 1 },
@@ -102,6 +111,7 @@ do
     assert(env.engine:Prepare(result, 10))
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 23, 230)
     assert(env.engine:Confirm())
+    assert(ownerReads == 0, "Search and purchase submission must defer reading seller names")
     env:advance(8.1)
     local receipt = env.engine.quickResults[1]
     assert(receipt.seller == "Rae 외 2명", "The seller with the largest combined quantity leads the estimate")
@@ -349,7 +359,8 @@ do
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(#sounds == 1 and sounds[1] == soundPath, "A new watch result must alert")
 
-    env:advance(0.66)
+    env:advance(1.01)
+    assert(#env.engine:VisibleResults() == 0)
     env.commodities[1].quantity = 4
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(#sounds == 1, "An existing row's quantity update must be silent")
@@ -397,13 +408,17 @@ do
     assert(#rows == 3 and rows[1].quantity == 4 and rows[3].unitPrice == 40, "Different price rows must coexist until they expire")
     assert(not env.engine:GetCandidate(nil, oldListing) and env.engine:GetCandidate().unitPrice == 40)
 
-    env:advance(0.7)
-    assert(#env.engine:VisibleResults() == 3, "A quantity update must restart that row's expiry")
-    env:advance(0.65)
+    env:advance(0.33)
+    assert(#env.engine:VisibleResults() == 3, "A quantity update must restart that row's one-second display window")
+    env:advance(0.02)
     rows = env.engine:VisibleResults()
-    assert(#rows == 1 and rows[1].unitPrice == 40)
-    env:advance(0.66)
-    assert(#env.engine:VisibleResults() == 0 and not env.engine:GetCandidate())
+    assert(#rows == 1 and rows[1].unitPrice == 40, "Unrefreshed rows must disappear after one second")
+    env:advance(0.64)
+    assert(#env.engine:VisibleResults() == 1)
+    env:advance(0.02)
+    assert(#env.engine:VisibleResults() == 0 and env.engine:GetCandidate(), "Hiding rows must preserve the instant-buy window")
+    env:advance(1)
+    assert(not env.engine:GetCandidate())
 end
 
 do

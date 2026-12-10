@@ -5,6 +5,7 @@ Auction.__index = Auction
 local REQUEST_INTERVAL = 0.65
 local REQUEST_TIMEOUT = 8
 local COMMODITY_DETAILS_GRACE = 0.65
+local WATCH_DISPLAY_LIFETIME = 1
 local WATCH_RESULT_LIFETIME = 2
 
 local function keyID(key)
@@ -363,13 +364,10 @@ function Auction:CommodityRows(id, cap)
             rows[#rows + 1] = {
                 id = id, unitPrice = row.unitPrice, quantity = row.quantity,
                 price = row.unitPrice * row.quantity, available = buyable, buyable = buyable > 0,
-                seller = sellerLabel(sellers(row)),
             }
             if buyable > 0 then
-                local name, count = sellers(row, true)
                 tiers[#tiers + 1] = {
-                    unitPrice = row.unitPrice, quantity = buyable, index = index,
-                    seller = sellerLabel(name, count), owner = count == 1 and name or nil,
+                    unitPrice = row.unitPrice, quantity = buyable, index = index, searchRow = row,
                 }
                 available = available + buyable
             end
@@ -399,7 +397,7 @@ function Auction:RefreshWatchRows(watch)
     local rows = listingRows(results)
     if #rows == 0 then return end
 
-    local expiry = self.now() + WATCH_RESULT_LIFETIME
+    local displayUntil = self.now() + WATCH_DISPLAY_LIFETIME
     local occurrences = {}
     local hasNewResult = false
     for _, row in ipairs(rows) do
@@ -414,31 +412,40 @@ function Auction:RefreshWatchRows(watch)
             key = priceGroup .. ":" .. occurrences[priceGroup]
         end
         if not retained[key] then hasNewResult = true end
-        retained[key] = { row = row, expiry = expiry }
+        retained[key] = { row = row, displayUntil = displayUntil }
     end
     if hasNewResult then
         PlaySoundFile("Interface\\AddOns\\ForeverBidWatch\\CashRegister.ogg")
     end
+    self.after(WATCH_DISPLAY_LIFETIME, function()
+        if self.watch ~= watch or watch.rows ~= retained then return end
+        for _, entry in pairs(retained) do
+            if entry.displayUntil == displayUntil then
+                self:Update()
+                return
+            end
+        end
+    end)
+    -- Keep offers and repeated-listing detection through the existing refresh window.
     self.after(WATCH_RESULT_LIFETIME, function()
         if self.watch ~= watch or watch.rows ~= retained then return end
-        local expired = false
         for key, entry in pairs(retained) do
-            if entry.expiry <= expiry then
-                retained[key] = nil
-                expired = true
-            end
+            if entry.displayUntil <= displayUntil then retained[key] = nil end
         end
         if self.results == results then
             self.results, watch.candidate = {}, nil
+            self:Update()
         end
-        if expired then self:Update() end
     end)
 end
 
 function Auction:VisibleResults()
     local rows = {}
     if self.watch then
-        for _, entry in pairs(self.watch.rows) do rows[#rows + 1] = entry.row end
+        local now = self.now()
+        for _, entry in pairs(self.watch.rows) do
+            if entry.displayUntil > now then rows[#rows + 1] = entry.row end
+        end
     else
         rows = listingRows(self.results)
     end
@@ -484,7 +491,7 @@ function Auction:DetailResults(scan, job, commodity)
                         id = watch.id, key = key, name = watch.name, cap = watch.cap, link = row.itemLink,
                         auctionID = row.auctionID, quantity = row.quantity, price = row.buyoutAmount,
                         unitPrice = row.buyoutAmount / row.quantity,
-                        buyable = buyoutEligible(row, watch.cap), seller = sellerLabel(sellers(row)),
+                        buyable = buyoutEligible(row, watch.cap), searchRow = row,
                     }
                 end
             end
@@ -547,14 +554,14 @@ end
 
 local function purchaseSeller(order, quantity)
     local result = order.result
-    if not result.commodity then return result.seller end
+    if not result.commodity then return sellerLabel(sellers(result.searchRow)) end
     if order.priceChanged or order.total ~= order.estimate then return end
     local quantities, count, lead = {}, 0, nil
     for _, tier in ipairs(result.tiers) do
-        local owner = tier.owner
-        if not owner then
+        local owner, ownerCount = sellers(tier.searchRow, true)
+        if not owner or ownerCount ~= 1 then
             -- A grouped row lists owners without their individual quantities.
-            if count == 0 and quantity == tier.quantity then return tier.seller end
+            if count == 0 and quantity == tier.quantity then return sellerLabel(owner, ownerCount) end
             return
         end
         local take = math.min(tier.quantity, quantity)

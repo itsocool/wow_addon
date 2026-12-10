@@ -449,9 +449,8 @@ end
 assert(watchedRows[1].amount:GetText() == "|Ttest-coins-20:12|t" and watchedRows[1].count:GetText() == "2")
 assert(watchedRows[2].amount:GetText() == "|Ttest-coins-20:12|t" and watchedRows[2].count:GetText() == "4")
 assert(watchedRows[3].amount:GetText() == "|Ttest-coins-30:12|t" and watchedRows[3].count:GetText() == "8")
-assert(visibleText("판매자", search) and visibleText("판매자", history))
-assert(watchedRows[1].seller:GetText() == "CopperSmith" and watchedRows[2].seller:GetText() == "나 외 2명")
-assert(watchedRows[3].seller:GetText() == "미확인")
+assert(not visibleText("판매자", search) and visibleText("판매자", history))
+assert(not watchedRows[1].seller and not watchedRows[1].data.seller)
 assert(not watchedRows[5].enabled)
 results:ScrollToEnd()
 local lastRow = visibleRows(search)[6]
@@ -541,7 +540,6 @@ local matches = visibleRows(search)
 assert(#matches == 2 and #visibleRows(history) == 1)
 local chosen = matches[2]
 assert(chosen.data.auctionID == 7)
-assert(chosen.seller:GetText() == "GearSmith")
 chosen.scripts.OnClick(chosen)
 assert(not calls.PlaceBid)
 assert(not visibleText("검색 중…"))
@@ -552,12 +550,11 @@ fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 assert(not visibleText("검색 중…"))
 advance(1)
 assert(visibleText("검색 중…"):GetParent() == search)
+assert(#visibleRows(search) == 0 and findButton("즉시 구매").enabled)
 gear[1].buyoutAmount = 55
 fire("ITEM_SEARCH_RESULTS_UPDATED", key)
 chosen = visibleRows(search)[2]
 assert(chosen.data.price == 55 and findButton("즉시 구매").enabled)
-local retained = visibleRows(search)[3]
-assert(retained.data.price == 60 and not retained.enabled)
 assert(not visibleText("검색 중…"))
 userInput = true
 chosen.scripts.OnDoubleClick(chosen, "LeftButton")

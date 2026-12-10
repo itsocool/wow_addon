@@ -130,7 +130,6 @@ local function bindRow(row, data)
     if data then
         row.name:SetText(data.link or data.name or itemName(data.id) or ("아이템 #" .. data.id))
         row.icon:SetTexture(C_Item.GetItemIconByID(data.id) or 134400)
-        if row.seller then row.seller:SetText(data.seller or "미확인") end
     end
 end
 
@@ -322,15 +321,15 @@ local sellerX = 152
 local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX, quantityLabel)
     band(parent, 8, -33, 514, 19)
     text(parent, 14, -36, 140, "GameFontNormalSmall"):SetText("아이템")
-    text(parent, sellerX + 8, -36, priceX - sellerX - 6, "GameFontNormalSmall"):SetText("판매자")
     local heading = text(parent, priceX + 8, -36, priceWidth, "GameFontNormalSmall")
     heading:SetJustifyH("RIGHT")
     heading:SetText(priceLabel)
     text(parent, quantityX + 8, -36, 54, "GameFontNormalSmall"):SetText(quantityLabel or "수량")
 end
 
-listHeader(search, 331, 105, "가격", 448)
+listHeader(search, 265, 151, "가격", 448)
 listHeader(history, 274, 82, "요청 단가", 362, "요청 수량")
+text(history, sellerX + 8, -36, 116, "GameFontNormalSmall"):SetText("판매자")
 local historyStateHeader = text(history, 424, -36, 76, "GameFontNormalSmall")
 historyStateHeader:SetJustifyH("CENTER")
 historyStateHeader:SetText("상태")
@@ -354,14 +353,6 @@ end
 
 local resultList, resultScrollBar, resultsEmpty = makeScrollList(search, 6 * rowHeight)
 
-local function setupResultRow(row, priceX, priceWidth)
-    row.stripe = band(row, 0, 0, scrollWidth, rowHeight)
-    setupRow(row, priceX, priceWidth)
-    row.name:SetWidth(sellerX - 33)
-    row.seller = text(row, sellerX, -4, priceX - sellerX - 6, "GameFontHighlightSmall")
-    row.seller:SetWordWrap(false)
-end
-
 local function bindResultRow(row, data)
     if row.data ~= data then row.clickedResult = nil end
     bindRow(row, data)
@@ -376,7 +367,8 @@ local resultView = CreateScrollBoxListLinearView()
 resultView:SetElementExtent(rowHeight)
 resultView:SetElementInitializer("Button", function(row, data)
     if not row.count then
-        setupResultRow(row, 331, 105)
+        row.stripe = band(row, 0, 0, scrollWidth, rowHeight)
+        setupRow(row, 265, 151)
         row.count = text(row, 448, -4, 44, "GameFontHighlightSmall")
         row:SetScript("OnClick", function(self)
             self.clickedResult = self.data
@@ -410,6 +402,7 @@ end
 
 local function bindHistoryRow(row, data)
     bindRow(row, data)
+    row.seller:SetText(data.seller or "미확인")
     row.stripe:SetShown(row:GetOrderIndex() % 2 == 1)
     local complete = data.status == "완료"
     row.amount:SetText(price(data.requestedUnitPrice))
@@ -427,7 +420,11 @@ local historyView = CreateScrollBoxListLinearView()
 historyView:SetElementExtent(rowHeight)
 historyView:SetElementInitializer("Button", function(row, data)
     if not row.count then
-        setupResultRow(row, 274, 82)
+        row.stripe = band(row, 0, 0, scrollWidth, rowHeight)
+        setupRow(row, 274, 82)
+        row.name:SetWidth(sellerX - 33)
+        row.seller = text(row, sellerX, -4, 116, "GameFontHighlightSmall")
+        row.seller:SetWordWrap(false)
         row.count = text(row, 362, -4, 50, "GameFontHighlightSmall")
         row.count:SetJustifyH("CENTER")
         row.state = text(row, 416, -4, 76, "GameFontHighlightSmall")
