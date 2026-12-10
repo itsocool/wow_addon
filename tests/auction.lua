@@ -603,14 +603,17 @@ end
 do
     local env = watchSetup(1)
     watchResults(env)
-    local startsAtRender
-    env.engine.changed = function() startsAtRender = env:count("StartCommoditiesPurchase") end
+    local renders = 0
+    env.engine.changed = function() renders = renders + 1 end
     assert(env.engine:BuyCandidate())
-    assert(startsAtRender == 1 and env.calls[#env.calls][4] == 20)
+    assert(env:count("StartCommoditiesPurchase") == 1 and env.calls[#env.calls][4] == 20)
+    assert(renders == 0 and not env.engine:BuyCandidate(), "The request must return before rendering and reserve the order immediately")
     assert(env:count("ConfirmCommoditiesPurchase") == 0)
     env.ready = false
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 20)
-    assert(env:count("ConfirmCommoditiesPurchase") == 1)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and renders == 0)
+    env:advance(0)
+    assert(renders == 1, "Updates from the same frame must render together after dispatch")
 end
 
 do

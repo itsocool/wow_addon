@@ -64,7 +64,7 @@ end
 
 function Auction:Update(message)
     if message then self.message = message end
-    self.changed()
+    if not self.deferUpdates then self.changed() end
 end
 
 function Auction:UpdatePurchase(message)
@@ -762,7 +762,14 @@ function Auction:BuyOffer(candidate)
     return self:Confirm()
 end
 
-function Auction:ResetSearchResults()
+function Auction:BeginInstantPurchase()
+    if not self.deferUpdates then
+        self.deferUpdates = true
+        self.after(0, function()
+            self.deferUpdates = nil
+            self:Update()
+        end)
+    end
     local watch = self.watch
     if not watch then
         self.manualRowsHidden = true
@@ -841,7 +848,7 @@ function Auction:Prepare(result, quantity, candidate)
     end
     self.order = order
     if result.commodity then
-        if direct then self:ResetSearchResults() end
+        if direct then self:BeginInstantPurchase() end
         self.after(REQUEST_TIMEOUT, function()
             if self.order == order and (order.stage == "waiting" or order.stage == "discard") then
                 self:CancelQuote("견적 응답이 지연됐습니다.", true, "실패", "견적 응답 없음")
@@ -969,7 +976,7 @@ function Auction:Confirm()
             return false
         end
     else
-        if order.direct then self:ResetSearchResults() end
+        if order.direct then self:BeginInstantPurchase() end
         self:CallFromClick("PlaceBid", result.auctionID, result.price)
     end
     if self.order == order then self:Update("구매 결과를 기다리는 중…") end

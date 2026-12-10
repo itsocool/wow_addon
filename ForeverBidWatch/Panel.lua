@@ -310,6 +310,7 @@ end
 
 local historyRowCount = 4
 local historyList, historyScrollBar, historyEmpty = makeScrollList(history, historyRowCount * rowHeight)
+local scrollHistoryOnRender
 local clearHistory = button(history, "모두 삭제", 90, 426, -7, function()
     historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
     engine:ClearPurchaseResults()
@@ -342,10 +343,7 @@ local function buyResult(row, mouseButton)
     for _, condition in ipairs(ForeverBidWatchDB.watches) do
         if condition.id == listing.id then
             local candidate = resultCandidate(condition, listing)
-            if candidate then
-                historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
-                engine:BuyOffer(candidate)
-            end
+            if candidate and engine:BuyOffer(candidate) then scrollHistoryOnRender = true end
             return
         end
     end
@@ -609,9 +607,8 @@ local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
 end)
 stop:SetEnabled(false)
 local function buyInstant()
-    historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
     selected = nil
-    engine:BuyAll(ForeverBidWatchDB.watches)
+    if engine:BuyAll(ForeverBidWatchDB.watches) then scrollHistoryOnRender = true end
 end
 local instant = button(search, "즉시 구매", 101, 417, -7, buyInstant)
 
@@ -725,6 +722,10 @@ render = function()
 
     local purchaseNote = engine.purchaseNote
     showHistory(purchaseNote)
+    if scrollHistoryOnRender then
+        scrollHistoryOnRender = nil
+        historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
+    end
     showPurchase(order, candidate)
     local message = engine.message or ""
     if purchaseNote and #engine.quickResults > 0 then
