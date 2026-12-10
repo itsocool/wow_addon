@@ -397,7 +397,8 @@ local function showResults(entries, emptyMessage)
         return
     end
     displayedResults = entries
-    resultList:SetDataProvider(CreateDataProvider(entries), ScrollBoxConstants.RetainScrollPosition)
+    local retainScroll = #entries > 0 and ScrollBoxConstants.RetainScrollPosition
+    resultList:SetDataProvider(CreateDataProvider(entries), retainScroll)
 end
 
 local function bindHistoryRow(row, data)

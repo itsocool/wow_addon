@@ -140,6 +140,7 @@ do
     assert(result.available == 13 and result.unitPrice == 20)
     assert(not env.engine:Prepare(result, 6) and env:count("StartCommoditiesPurchase") == 0)
     assert(env.engine:BuyAll({ condition }))
+    assert(#env.engine:VisibleResults() == 0, "Instant buy must also clear the results of a manual search")
     assert(env.engine.order.quantity == 13 and env.engine.order.estimate == 420)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 33, 421)
     assert(env:count("CancelCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
@@ -424,6 +425,22 @@ end
 do
     local env = watchSetup(2)
     watchResults(env)
+    env:advance(0.66)
+    assert(env:count("SendSearchQuery") == 2 and env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(#env.engine:VisibleResults() == 0, "The response from a search sent before the purchase must not restore cleared rows")
+
+    env:advance(0.66)
+    assert(env:count("SendSearchQuery") == 3)
+    env.commodities = { { unitPrice = 15, quantity = 4 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    local rows = env.engine:VisibleResults()
+    assert(#rows == 1 and rows[1].unitPrice == 15, "The next search can populate the list while the purchase is pending")
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
     assert(env.engine:BuyCandidate())
     env.onCall = function(method)
         if method == "ConfirmCommoditiesPurchase" then env.engine:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
@@ -461,9 +478,9 @@ do
     assert(env.engine:GetCandidate().total == 40)
     env:advance(0.64)
     assert(env:count("SendSearchQuery") == 1)
+    assert(env.engine:VisibleResults()[1].unitPrice == 20 and env.engine:BuyCandidate())
     env:advance(0.02)
     assert(env:count("SendSearchQuery") == 2, "A buyable result must still be refreshed after 650 ms")
-    assert(env.engine:VisibleResults()[1].unitPrice == 20 and env.engine:BuyCandidate())
     assert(#env.engine:VisibleResults() == 0 and env.engine.watch, "Immediate purchase must clear the old list without stopping the watch")
     env.commodities = { { unitPrice = 15, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
@@ -528,8 +545,10 @@ do
     local receipt = env.engine.quickResults[1]
     assert(watch.remaining == 4 and receipt.quantity == 3)
     assert(receipt.requestedUnitPrice == 20 and receipt.requestedQuantity == 5, "Keep the instant-buy values even if the quote or confirmed quantity changes")
-    watchResults(env)
-    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 2)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    env:advance(0.66)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 3)
     assert(watch.candidate.quantity == 4)
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 80)
@@ -646,8 +665,10 @@ do
     env.items[0][2].buyoutAmount = 21
     assert(not env.engine:BuyCandidate() and env:count("PlaceBid") == 0)
     assert(#env.engine.quickResults == 0 and env.engine.message:find("가격이나 수량이 바뀌었거나", 1, true))
+    assert(#env.engine:VisibleResults() == 2, "Rejected validation must leave the results visible")
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
     assert(env.engine:BuyCandidate() and not env.engine:BuyCandidate())
+    assert(#env.engine:VisibleResults() == 0, "A submitted item buyout must clear the results")
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
     assert(env.engine.watch.remaining == 2)
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)

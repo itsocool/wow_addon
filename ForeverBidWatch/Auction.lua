@@ -130,7 +130,7 @@ function Auction:FinishScan(message, partial)
     table.sort(scan.results or self.results, cheaper)
     if scan.watched then
         local watch = self.watch
-        if not partial then
+        if not partial and not scan.discardResults then
             self.results = scan.results
             self:RefreshWatchRows(watch)
             if not self.order then
@@ -275,7 +275,7 @@ end
 function Auction:Scan(watches, missing, watched)
     if not self.open or self.scan or self.unanswered or (not watched and (self.watch or self.order)) then return false end
     local results = {}
-    if not watched then self.results, self.batch, self.partial = results, nil, nil end
+    if not watched then self.results, self.batch, self.partial, self.manualRowsHidden = results, nil, nil, nil end
     self.manualResults = not watched
     if #watches == 0 then
         self.partial = missing
@@ -294,7 +294,7 @@ function Auction:StartWatch(condition, message, remaining)
     end
     self.watch = { condition = condition, remaining = remaining or condition.quantity, pending = 0, rows = {} }
     self.purchaseNote = nil
-    self.results, self.batch, self.partial = {}, nil, nil
+    self.results, self.batch, self.partial, self.manualRowsHidden = {}, nil, nil, nil
     self:Scan({ condition }, false, true)
     self:Update(message or "선택한 품목을 감시 중입니다.")
     return true
@@ -446,7 +446,7 @@ function Auction:VisibleResults()
         for _, entry in pairs(self.watch.rows) do
             if entry.displayUntil > now then rows[#rows + 1] = entry.row end
         end
-    else
+    elseif not self.manualRowsHidden then
         rows = listingRows(self.results)
     end
     table.sort(rows, function(a, b)
@@ -762,6 +762,25 @@ function Auction:BuyOffer(candidate)
     return self:Confirm()
 end
 
+function Auction:ResetSearchResults()
+    local watch = self.watch
+    if not watch then
+        self.manualRowsHidden = true
+        return
+    end
+    self.results = {}
+    watch.rows, watch.candidate = {}, nil
+    local scan = self.scan
+    local job = scan and scan.job
+    if not job or job.kind ~= "detail" then return end
+    if job.sent then
+        scan.discardResults = true
+    elseif job.adding or scan.keyIndex > 1 then
+        self.scan = nil
+        self:Scan({ watch.condition }, false, true)
+    end
+end
+
 function Auction:Prepare(result, quantity, candidate)
     if not self.open or self.order or (self.scan and not self.scan.watched) or not result or not result.buyable then return false end
     if self:IsPurchasePending(result) then
@@ -821,11 +840,8 @@ function Auction:Prepare(result, quantity, candidate)
         return false
     end
     self.order = order
-    if order.watch and direct then
-        self.results = {}
-        order.watch.rows, order.watch.candidate = {}, nil
-    end
     if result.commodity then
+        if direct then self:ResetSearchResults() end
         self.after(REQUEST_TIMEOUT, function()
             if self.order == order and (order.stage == "waiting" or order.stage == "discard") then
                 self:CancelQuote("견적 응답이 지연됐습니다.", true, "실패", "견적 응답 없음")
@@ -953,6 +969,7 @@ function Auction:Confirm()
             return false
         end
     else
+        if order.direct then self:ResetSearchResults() end
         self:CallFromClick("PlaceBid", result.auctionID, result.price)
     end
     if self.order == order then self:Update("구매 결과를 기다리는 중…") end
@@ -1073,7 +1090,9 @@ function Auction:OnEvent(event, value, other)
         local response = searchResponse(job, event, value)
         if response then
             job.sent = false
-            if response == "browse" then
+            if scan.discardResults then
+                self:FinishScan()
+            elseif response == "browse" then
                 self:BrowseResults(scan, job)
             elseif response == "failure" then
                 self:AbortScan("경매장이 조회를 거절했습니다.")
