@@ -816,16 +816,22 @@ do
     assert(env.engine.quickResults[1].status == "확인 필요" and not env.engine:BuyCandidate())
 end
 
-do
+for _, receivesReply in ipairs({ true, false }) do
     local env = watchSetup(2)
     env:advance(1)
     env.engine:Stop()
-    local condition = { id = 1, name = "Ore", cap = 25 }
-    assert(not env.engine:StartWatch(condition))
-    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-    assert(env.engine:StartWatch(condition))
+    local condition = { id = 2, name = "Cloth", cap = 25 }
+    assert(env.engine:StartWatch(condition), "Restarting must be accepted before the old search replies")
+    env:advance(1)
+    assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 0)
+    if receivesReply then
+        env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    else
+        env:advance(7)
+    end
     env:advance(1)
     assert(env:count("SendBrowseQuery") == 2 and env:count("SendSearchQuery") == 0)
+    assert(env.calls[#env.calls][2].searchString == condition.name)
 end
 
 do

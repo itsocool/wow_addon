@@ -161,7 +161,9 @@ function Auction:AbortScan(message)
     if not scan then return end
     if scan.job and scan.job.sent then
         self.unanswered = scan.job
-        message = message .. " 응답 대기가 계속되면 경매장을 다시 여세요."
+        if not scan.watched then
+            message = message .. " 응답 대기가 계속되면 경매장을 다시 여세요."
+        end
     end
     if scan.watched and self.watch then
         self.scan, self.partial = nil, true
@@ -196,6 +198,7 @@ function Auction:Request(scan, job, method, ...)
     scan.job = job
     job.sent = false
     job.adding = method:match("^RequestMore") ~= nil
+    job.watched = scan.watched
     job.request = {}
     local request = job.request
     local function current()
@@ -209,7 +212,7 @@ function Auction:Request(scan, job, method, ...)
                 job.snapshot()
             end
             self:AbortScan("경매장 응답 시간이 초과됐습니다.")
-        elseif scan.watched and self.unanswered == job then
+        elseif job.watched and self.unanswered == job and job.request == request then
             self.unanswered = nil
             if self.watch then self:Scan({ self.watch.condition }, false, true) end
             self:Update("이전 조회의 응답 대기가 끝났습니다.")
@@ -288,14 +291,21 @@ function Auction:Scan(watches, missing, watched)
     return true
 end
 
+function Auction:CanStartWatch()
+    return self.open == true and not (self.scan or self.order or self.watch)
+        and (not self.unanswered or self.unanswered.watched == true)
+end
+
 function Auction:StartWatch(condition, message, remaining)
-    if not condition or not self.open or self.scan or self.order or self.watch or self.unanswered then
-        return false
-    end
+    if not condition or not self:CanStartWatch() then return false end
     self.watch = { condition = condition, remaining = remaining or condition.quantity, pending = 0, rows = {} }
     self.purchaseNote = nil
     self.results, self.batch, self.partial, self.manualRowsHidden = {}, nil, nil, nil
-    self:Scan({ condition }, false, true)
+    if self.unanswered then
+        message = message or "이전 조회가 끝나면 선택한 품목의 감시를 시작합니다."
+    else
+        self:Scan({ condition }, false, true)
+    end
     self:Update(message or "선택한 품목을 감시 중입니다.")
     return true
 end
