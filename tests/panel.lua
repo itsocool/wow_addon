@@ -345,7 +345,7 @@ assert(visibleText("v" .. version):GetParent() == panel)
 local conditions = assert(visibleText("구매 조건")):GetParent()
 local search = assert(visibleText("검색 결과")):GetParent()
 local history = assert(visibleText("구매 결과")):GetParent()
-assert(visibleText("요청 단가", history) and visibleText("요청 수량", history))
+assert(visibleText("가격", history) and visibleText("수량", history))
 assert(conditions.x < search.x and search.x == history.x and search.y > history.y)
 assert(not findButton("새로고침"), "검색 결과의 새로고침 버튼이 제거되어야 합니다.")
 local stopLabel = "구매 감시 중지"

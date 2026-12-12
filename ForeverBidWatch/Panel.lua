@@ -329,7 +329,7 @@ local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX, qua
 end
 
 listHeader(search, 265, 151, "가격", 448)
-listHeader(history, 274, 82, "요청 단가", 362, "요청 수량")
+listHeader(history, 274, 82, "가격", 362, "수량")
 text(history, sellerX + 8, -36, 116, "GameFontNormalSmall"):SetText("판매자")
 local historyStateHeader = text(history, 424, -36, 76, "GameFontNormalSmall")
 historyStateHeader:SetJustifyH("CENTER")
