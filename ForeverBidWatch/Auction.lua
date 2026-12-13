@@ -2,7 +2,8 @@ local _, addon = ...
 
 local Auction = {}
 Auction.__index = Auction
-local REQUEST_INTERVAL = 0.65
+local MANUAL_REQUEST_INTERVAL = 0.65
+local WATCH_REQUEST_INTERVAL = 0.8
 local REQUEST_TIMEOUT = 8
 local COMMODITY_DETAILS_GRACE = 0.65
 local WATCH_DISPLAY_LIFETIME = 1
@@ -195,6 +196,7 @@ end
 
 function Auction:Request(scan, job, method, ...)
     local args = { ... }
+    local requestInterval = scan.watched and WATCH_REQUEST_INTERVAL or MANUAL_REQUEST_INTERVAL
     scan.job = job
     job.sent = false
     job.adding = method:match("^RequestMore") ~= nil
@@ -222,13 +224,13 @@ function Auction:Request(scan, job, method, ...)
         if not current() then return end
         local ready = self.api.IsThrottledMessageSystemReady()
         local now = self.now()
-        local delay = ready and ((self.nextRequestAt or 0) - now) or REQUEST_INTERVAL
+        local delay = ready and ((self.nextRequestAt or 0) - now) or requestInterval
         if delay > 0 then
-            self.after(math.min(delay, REQUEST_INTERVAL), send)
+            self.after(math.min(delay, requestInterval), send)
             return
         end
         job.sent = true
-        self.nextRequestAt = now + REQUEST_INTERVAL
+        self.nextRequestAt = now + requestInterval
         self.sendingSearch = job
         local sent = self:Call(method, unpack(args))
         self.sendingSearch = nil
@@ -243,7 +245,7 @@ function Auction:Request(scan, job, method, ...)
         end
     end
     if not scan.watched then self.after(REQUEST_TIMEOUT, timeout) end
-    self.after(REQUEST_INTERVAL, send)
+    self.after(requestInterval, send)
 end
 
 function Auction:NextWatch(scan)

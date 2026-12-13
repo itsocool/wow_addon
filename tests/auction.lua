@@ -355,7 +355,7 @@ do
     watchResults(env)
     assert(#sounds == 0, "A scan without matches must be silent")
 
-    env:advance(0.66)
+    env:advance(0.81)
     env.commodities = { { unitPrice = 20, quantity = 2 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(#sounds == 1 and sounds[1] == soundPath, "A new watch result must alert")
@@ -366,7 +366,7 @@ do
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(#sounds == 1, "An existing row's quantity update must be silent")
 
-    env:advance(0.66)
+    env:advance(0.81)
     env.commodities[2] = { unitPrice = 30, quantity = 1 }
     env.commodities[3] = { unitPrice = 40, quantity = 1 }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
@@ -395,26 +395,26 @@ do
     local env = watchSetup(5)
     env.commodities = { { unitPrice = 20, quantity = 2 } }
     watchResults(env)
-    env:advance(0.66)
+    env:advance(0.81)
     env.commodities = { { unitPrice = 20, quantity = 4 }, { unitPrice = 30, quantity = 1 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local rows = env.engine:VisibleResults()
     assert(#rows == 2 and rows[1].quantity == 4)
     local oldListing = rows[1].listing
 
-    env:advance(0.66)
+    env:advance(0.81)
     env.commodities = { { unitPrice = 40, quantity = 3 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     rows = env.engine:VisibleResults()
     assert(#rows == 3 and rows[1].quantity == 4 and rows[3].unitPrice == 40, "Different price rows must coexist until they expire")
     assert(not env.engine:GetCandidate(nil, oldListing) and env.engine:GetCandidate().unitPrice == 40)
 
-    env:advance(0.33)
+    env:advance(0.18)
     assert(#env.engine:VisibleResults() == 3, "A quantity update must restart that row's one-second display window")
     env:advance(0.02)
     rows = env.engine:VisibleResults()
     assert(#rows == 1 and rows[1].unitPrice == 40, "Unrefreshed rows must disappear after one second")
-    env:advance(0.64)
+    env:advance(0.79)
     assert(#env.engine:VisibleResults() == 1)
     env:advance(0.02)
     assert(#env.engine:VisibleResults() == 0 and env.engine:GetCandidate(), "Hiding rows must preserve the instant-buy window")
@@ -425,12 +425,12 @@ end
 do
     local env = watchSetup(2)
     watchResults(env)
-    env:advance(0.66)
+    env:advance(0.81)
     assert(env:count("SendSearchQuery") == 2 and env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(#env.engine:VisibleResults() == 0, "The response from a search sent before the purchase must not restore cleared rows")
 
-    env:advance(0.66)
+    env:advance(0.81)
     assert(env:count("SendSearchQuery") == 3)
     env.commodities = { { unitPrice = 15, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
@@ -450,7 +450,7 @@ do
     assert(env.engine.quickResults[1].status == "실패")
 
     env.onCall = nil
-    env:advance(0.66)
+    env:advance(0.81)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
@@ -476,27 +476,27 @@ do
     local env = watchSetup(2)
     watchResults(env)
     assert(env.engine:GetCandidate().total == 40)
-    env:advance(0.64)
+    env:advance(0.79)
     assert(env:count("SendSearchQuery") == 1)
     assert(env.engine:VisibleResults()[1].unitPrice == 20 and env.engine:BuyCandidate())
     env:advance(0.02)
-    assert(env:count("SendSearchQuery") == 2, "A buyable result must still be refreshed after 650 ms")
+    assert(env:count("SendSearchQuery") == 2, "A buyable result must still be refreshed after 800 ms")
     assert(#env.engine:VisibleResults() == 0 and env.engine.watch, "Immediate purchase must clear the old list without stopping the watch")
     env.commodities = { { unitPrice = 15, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine:VisibleResults()[1].unitPrice == 15 and not env.engine:GetCandidate())
 
-    env:advance(0.65)
+    env:advance(0.81)
     assert(env:count("SendSearchQuery") == 3)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     assert(env:count("ConfirmCommoditiesPurchase") == 1)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    env:advance(0.65)
+    env:advance(0.81)
     assert(env:count("SendSearchQuery") == 4)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
     assert(env.engine.watch.remaining == 0 and not env.engine:GetCandidate())
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    env:advance(0.65)
+    env:advance(0.81)
     assert(env:count("SendSearchQuery") == 5)
     env.engine:Stop()
     assert(env.engine:VisibleResults()[1].unitPrice == 15, "Stopping a refresh must retain the last complete results")
@@ -517,18 +517,18 @@ end
 do
     local env = watchSetup(7)
     env.ready = false
-    env:advance(0.64)
+    env:advance(0.79)
     assert(not env.checks)
-    env:advance(1.32)
+    env:advance(1.62)
     assert(env.checks == 3 and #env.calls == 0)
     env.ready = true
-    env:advance(0.66)
+    env:advance(0.81)
     env:advance(2)
     assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 0)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-    env:advance(0.66)
+    env:advance(0.81)
     assert(env:count("SendSearchQuery") == 1 and env.calls[2][2] == watchedKey)
-    assert(env.calls[2].at - env.calls[1].at >= 0.65 - 0.000001)
+    assert(env.calls[2].at - env.calls[1].at >= 0.8 - 0.000001)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local watch = env.engine.watch
     assert(watch.candidate.quantity == 5 and watch.candidate.total == 100)
@@ -546,7 +546,7 @@ do
     assert(watch.remaining == 4 and receipt.quantity == 3)
     assert(receipt.requestedUnitPrice == 20 and receipt.requestedQuantity == 5, "Keep the instant-buy values even if the quote or confirmed quantity changes")
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    env:advance(0.66)
+    env:advance(0.81)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 3)
     assert(watch.candidate.quantity == 4)
@@ -560,22 +560,22 @@ end
 do
     local env = watchSetup(1)
     env.commodities = {}
-    env:advance(0.65)
+    env:advance(0.8)
     assert(env:count("SendBrowseQuery") == 1)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-    env:advance(0.64)
+    env:advance(0.79)
     assert(env:count("SendSearchQuery") == 0)
     env:advance(0.02)
     assert(env:count("SendSearchQuery") == 1)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    env:advance(0.64)
+    env:advance(0.79)
     assert(env:count("SendSearchQuery") == 1)
     env:advance(0.02)
     assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 2)
     env:advance(2)
     assert(env:count("SendSearchQuery") == 2)
     local spacing = env.calls[3].at - env.calls[2].at
-    assert(spacing >= 0.65 - 0.000001 and spacing < 0.67)
+    assert(spacing >= 0.8 - 0.000001 and spacing < 0.82)
 end
 
 do
@@ -589,6 +589,7 @@ do
     assert(not env.engine.order, "The native commodity success event must release the completed order")
     assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == nil)
 
+    env:advance(0.15)
     env.commodities = { { unitPrice = 18, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine:GetCandidate().quantity == 3 and env.engine:BuyCandidate())
