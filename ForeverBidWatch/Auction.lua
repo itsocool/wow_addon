@@ -4,7 +4,8 @@ local Auction = {}
 Auction.__index = Auction
 local MANUAL_REQUEST_INTERVAL = 0.65
 local WATCH_REQUEST_INTERVAL = 0.8
-local REQUEST_TIMEOUT = 8
+local SEARCH_TIMEOUT = 8
+local PURCHASE_TIMEOUT = 0.65
 local COMMODITY_DETAILS_GRACE = 0.65
 local WATCH_DISPLAY_LIFETIME = 1
 local WATCH_RESULT_LIFETIME = 2
@@ -240,11 +241,11 @@ function Auction:Request(scan, job, method, ...)
             return
         end
         if scan.watched and current() then
-            self.after(REQUEST_TIMEOUT, timeout)
+            self.after(SEARCH_TIMEOUT, timeout)
             self:Update()
         end
     end
-    if not scan.watched then self.after(REQUEST_TIMEOUT, timeout) end
+    if not scan.watched then self.after(SEARCH_TIMEOUT, timeout) end
     self.after(requestInterval, send)
 end
 
@@ -861,7 +862,7 @@ function Auction:Prepare(result, quantity, candidate)
     self.order = order
     if result.commodity then
         if direct then self:BeginInstantPurchase() end
-        self.after(REQUEST_TIMEOUT, function()
+        self.after(PURCHASE_TIMEOUT, function()
             if self.order == order and (order.stage == "waiting" or order.stage == "discard") then
                 self:CancelQuote("견적 응답이 지연됐습니다.", true, "실패", "견적 응답 없음")
             end
@@ -975,8 +976,8 @@ function Auction:Confirm()
     order.stage = "buying"
     self.purchaseNote = nil
     order.commodityRevision = self.commodityRevision
-    self.after(REQUEST_TIMEOUT, function()
-        if self.order == order then
+    self.after(PURCHASE_TIMEOUT, function()
+        if self.order == order and not order.commoditySucceeded then
             local message = order.priceChanged and "구매 요청 후 가격이 바뀌어 결과를 확인하지 못했습니다."
                 or "구매 응답을 확인하지 못했습니다."
             self:FinishOrder(message .. " 우편함을 확인하세요.", true)

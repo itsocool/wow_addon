@@ -595,7 +595,18 @@ local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
     if engine.watch then engine:Stop(true) end
 end)
 stop:SetEnabled(false)
+
+local function visibleCandidate(listings)
+    if #listings == 0 then return end
+    local candidate = engine:GetBatchCandidate(ForeverBidWatchDB.watches)
+    if not candidate then return end
+    for _, row in ipairs(listings) do
+        if (row.listing or row) == candidate.result and row.buyable then return candidate end
+    end
+end
+
 local function buyInstant()
+    if not visibleCandidate(engine:VisibleResults()) then return end
     selected = nil
     if engine:BuyAll(ForeverBidWatchDB.watches) then scrollHistoryOnRender = true end
 end
@@ -678,7 +689,8 @@ end
 render = function()
     if not engine or not ForeverBidWatchDB then return end
     local order, busy = engine.order, not not isBusy()
-    local candidate = engine:GetBatchCandidate(ForeverBidWatchDB.watches)
+    local listings = engine:VisibleResults()
+    local candidate = visibleCandidate(listings)
     local job = engine.scan and engine.scan.job
     local searching = job and job.sent == true or false
     searchActivity:SetShown(searching and job.watched == true)
@@ -689,8 +701,6 @@ render = function()
     findItem:SetEnabled(not busy and not engine.unanswered)
     start:SetEnabled(editing ~= nil and engine:CanStartWatch())
     stop:SetEnabled(engine.watch ~= nil)
-    instant:SetEnabled(candidate ~= nil)
-    updateBuyShortcut()
 
     showList(conditionList, ForeverBidWatchDB.watches, "등록된 구매 조건이 없습니다.", function(row, data)
         row.amount:SetText(price(data.cap))
@@ -698,7 +708,6 @@ render = function()
         row:SetEnabled(not busy)
     end)
 
-    local listings = engine:VisibleResults()
     local selectionExists = false
     for _, result in ipairs(listings) do
         if selected == result then
@@ -708,6 +717,8 @@ render = function()
     end
     if not selectionExists then selected = nil end
     showResults(listings, searching and "검색 중…" or "표시할 매물이 없습니다.")
+    instant:SetEnabled(candidate ~= nil)
+    updateBuyShortcut()
 
     local purchaseNote = engine.purchaseNote
     showHistory(purchaseNote)
@@ -715,7 +726,7 @@ render = function()
         scrollHistoryOnRender = nil
         historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
     end
-    showPurchase(order, candidate or (engine.watch and engine.watch.candidate))
+    showPurchase(order, candidate)
     local message = engine.message or ""
     if purchaseNote and #engine.quickResults > 0 then
         status:SetText(purchaseNote)
