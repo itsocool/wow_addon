@@ -48,7 +48,7 @@ local function attachTab()
     panel:SetParent(AuctionHouseFrame)
     panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 10, -29)
     panel:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -10, 31)
-    tabLibrary:CreateTab(addonName, panel, addonName, "포에버 경매장 구매 도우미")
+    tabLibrary:CreateTab(addonName, panel, "즉시구매", "포에버 경매장 구매 도우미")
 end
 
 local function section(title, width, height, x, y)

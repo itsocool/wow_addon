@@ -254,7 +254,7 @@ strmatch = string.match
 local toc = assert(io.open("ForeverBidWatch/ForeverBidWatch.toc"))
 local version = assert(toc:read("*a"):match("## Version: ([%d.]+)"))
 toc:close()
-local addonTabLabel = "ForeverBidWatch"
+local addonTabLabel = "즉시구매"
 C_AddOns = {
     GetAddOnMetadata = function(name, field)
         assert(name == "ForeverBidWatch")
