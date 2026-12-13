@@ -670,7 +670,7 @@ advance(0.15)
 assert(visibleText("검색 중…"):GetParent() == search)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 assert(findButton(stopLabel).enabled and #visibleRows(search) == 1)
-assert(not findButton("즉시 구매").enabled and calls.ConfirmCommoditiesPurchase == 2)
+assert(findButton("즉시 구매").enabled and spaceBinding and calls.ConfirmCommoditiesPurchase == 2)
 fire("COMMODITY_PURCHASED", key.itemID, 2)
 commodityResults[1].quantity = 7
 advance(0.81)
@@ -678,24 +678,24 @@ fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 assert(findButton("즉시 구매").enabled and findButton(stopLabel).enabled and #visibleRows(history) > 0)
 click("즉시 구매")
 advance(0)
-assert(#visibleRows(search) == 0 and callArgs.StartCommoditiesPurchase[2] == 3)
+assert(#visibleRows(search) == 0 and callArgs.StartCommoditiesPurchase[2] == 7)
 assert(#visibleRows(history) > 0 and visibleText("서버 견적을 기다리는 중…"))
 assert(not visibleText("서버 견적을 기다리는 중…", history))
-fire("COMMODITY_PRICE_UPDATED", 20, 60)
+fire("COMMODITY_PRICE_UPDATED", 20, 140)
 advance(0)
 assert(#visibleRows(history) > 0 and not visibleText("서버 견적을 기다리는 중…", history))
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 advance(0.66)
 local latestReceipt = visibleRows(history)[1]
 assert(latestReceipt.state:GetText() == "구매 완료")
-assert(latestReceipt.amount:GetText() == "|Ttest-coins-20:12|t" and latestReceipt.count:GetText() == "3")
+assert(latestReceipt.amount:GetText() == "|Ttest-coins-20:12|t" and latestReceipt.count:GetText() == "7")
 local tooltipLines = {}
 GameTooltip = {
     SetOwner = noop, SetHyperlink = noop, Show = noop,
     AddLine = function(_, line) tooltipLines[#tooltipLines + 1] = line end,
 }
 latestReceipt.scripts.OnEnter(latestReceipt)
-assert(tooltipLines[2] == "체결 수량 미확인" and tooltipLines[3] == "요청 총액 |Ttest-coins-60:12|t")
+assert(tooltipLines[2] == "체결 수량 미확인" and tooltipLines[3] == "요청 총액 |Ttest-coins-140:12|t")
 assert(findButton(stopLabel).enabled and calls.ConfirmCommoditiesPurchase == 3)
 advance(0.15)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
@@ -751,7 +751,8 @@ assert(historyScroll:GetDataProviderSize() == 1 and visibleRows(history)[1].stat
 assert(visibleRows(history)[1].count:GetText() == "12")
 advance(0.15)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
-assert(not spaceBinding and not findButton("즉시 구매"):IsEnabled())
+assert(spaceBinding and findButton("즉시 구매"):IsEnabled())
+assert(visibleText("Copper Ore\n다음 구매 4개 · 총액 |Ttest-coins-60:12|t"))
 assert(not visibleText("검색 중…", search))
 
 pcall = luaPcall

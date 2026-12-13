@@ -272,7 +272,7 @@ local function restoreCondition()
 end
 
 local function canSelectResult(data)
-    return data and data.buyable and not engine:IsPurchasePending(data.listing or data)
+    return data and data.buyable
 end
 
 local function selectResult(data)
