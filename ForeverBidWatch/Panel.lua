@@ -679,8 +679,9 @@ render = function()
     if not engine or not ForeverBidWatchDB then return end
     local order, busy = engine.order, not not isBusy()
     local candidate = engine:GetBatchCandidate(ForeverBidWatchDB.watches)
-    local job = engine.scan and engine.scan.watched and engine.scan.job
-    searchActivity:SetShown(job and job.sent == true or false)
+    local job = engine.scan and engine.scan.job
+    local searching = job and job.sent == true or false
+    searchActivity:SetShown(searching and job.watched == true)
     save:SetEnabled(not busy)
     newCondition:SetEnabled(not busy)
     remove:SetEnabled(not busy and editing ~= nil)
@@ -706,7 +707,7 @@ render = function()
         end
     end
     if not selectionExists then selected = nil end
-    showResults(listings, engine.scan and "검색 중…" or "표시할 매물이 없습니다.")
+    showResults(listings, searching and "검색 중…" or "표시할 매물이 없습니다.")
 
     local purchaseNote = engine.purchaseNote
     showHistory(purchaseNote)

@@ -59,7 +59,7 @@ end
 function addon.NewAuction(api, after, money, changed, sorts, now)
     return setmetatable({
         api = api, after = after, money = money, changed = changed, sorts = sorts or {}, now = now or GetTime,
-        results = {}, quickResults = {}, inFlight = {}, pendingPurchases = {}, commodityRevision = 0, commoditySuccessOnly = {},
+        results = {}, quickResults = {}, pendingPurchases = {}, commodityRevision = 0, commoditySuccessOnly = {},
     }, Auction)
 end
 
@@ -112,9 +112,6 @@ function Auction:Close()
     self.results = {}
     self.purchaseNote = nil
     self.manualResults, self.batch = nil, nil
-    for _, previous in pairs(self.inFlight) do
-        self:FinishOrder("경매장을 닫기 전에 구매 결과를 받지 못했습니다. 우편함을 확인하세요.", true, nil, nil, nil, previous)
-    end
     if order and order.stage == "buying" then
         self:FinishOrder("경매장을 닫기 전에 구매 결과를 받지 못했습니다. 우편함을 확인하세요.")
         return
@@ -137,7 +134,12 @@ function Auction:FinishScan(message, partial)
         if not partial and not scan.discardResults then
             self.results = scan.results
             self:RefreshWatchRows(watch)
-            watch.candidate = self:FindCandidate(watch.condition)
+            if not self.order then
+                self:OfferCandidate()
+                if not watch.candidate and watch.scope and watch.pending == 0 and watch.condition.keepWatching then
+                    watch.scope, watch.remaining = nil, watch.condition.quantity
+                end
+            end
         end
         self:Scan({ watch.condition }, false, true)
         if self.order then
@@ -146,6 +148,8 @@ function Auction:FinishScan(message, partial)
             message = "전체 결과를 받지 못해 다시 조회합니다."
         elseif watch.candidate then
             message = "구매할 매물을 찾았습니다."
+        elseif watch.remaining == 0 then
+            message = "구매 목표 한도에 도달했습니다. 매물 감시 중입니다."
         else
             message = "상한가 이하 매물을 감시 중입니다."
         end
@@ -294,9 +298,9 @@ function Auction:CanStartWatch()
         and (not self.unanswered or self.unanswered.watched == true)
 end
 
-function Auction:StartWatch(condition, message)
+function Auction:StartWatch(condition, message, remaining)
     if not condition or not self:CanStartWatch() then return false end
-    self.watch = { condition = condition, rows = {} }
+    self.watch = { condition = condition, remaining = remaining or condition.quantity, pending = 0, rows = {} }
     self.purchaseNote = nil
     self.results, self.batch, self.partial, self.manualRowsHidden = {}, nil, nil, nil
     if self.unanswered then
@@ -523,11 +527,6 @@ function Auction:ExternalQuery(commodityAction, method)
     if self.internal then return end
     if commodityAction and (not method or method == "ConfirmCommoditiesPurchase") then
         self.commodityRevision = self.commodityRevision + 1
-        for _, previous in pairs(self.inFlight) do
-            if previous.result.commodity then
-                self:FinishOrder("다른 거래가 시작되어 구매 결과를 확인할 수 없습니다.", true, nil, nil, nil, previous)
-            end
-        end
     end
     if not self.open then return end
     local batch = self.batch
@@ -555,6 +554,16 @@ function Auction:ExternalQuery(commodityAction, method)
     end
 end
 
+function Auction:ApplyWatchPurchase(watch, order, confirmed)
+    watch.remaining = watch.remaining - confirmed
+    if type(watch.scope) == "table" then watch.scope[order.result.auctionID] = nil end
+    if watch.remaining ~= 0 then return false end
+    if watch.condition.keepWatching then
+        watch.scope, watch.remaining = nil, watch.condition.quantity
+    end
+    return true
+end
+
 local function purchaseSeller(order, quantity)
     local result = order.result
     if not result.commodity then return sellerLabel(sellers(result.searchRow)) end
@@ -579,25 +588,18 @@ local function purchaseSeller(order, quantity)
     end
 end
 
-function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason, order)
-    order = order or self.order
+function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
+    local order = self.order
     if not order then return end
-    local key = purchaseKey(order.result)
-    if self.order == order then
-        self.order = nil
-        self.purchaseNote = order.stage ~= "buying" and outcome == "실패" and message or nil
-    elseif self.inFlight[key] == order then
-        self.inFlight[key] = nil
-    else
-        return
-    end
+    self.order = nil
+    self.purchaseNote = order.stage ~= "buying" and outcome == "실패" and message or nil
     local quantityUnknown = order.commoditySucceeded and not outcome
     if quantityUnknown then
         self.commoditySuccessOnly[order.result.id] = true
-        message, outcome, reason = "구매 완료. 실제 수량은 우편함을 확인하세요.", "완료", "수량 미확인"
+        message, outcome, confirmed, reason = "구매 완료. 실제 수량은 우편함을 확인하세요.", "완료", order.quantity, "수량 미확인"
     elseif order.stage == "buying" and not outcome then
         outcome = "확인 필요"
-        self.pendingPurchases[key] = order
+        self.pendingPurchases[purchaseKey(order.result)] = order
     end
     if outcome and order.stage == "buying" then
         local result = order.result
@@ -620,29 +622,31 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason, or
             if self.results[index] == order.result then table.remove(self.results, index) end
         end
     end
+    local reserved = outcome == "확인 필요" and order.quantity or confirmed
+    if reserved and order.batch and self.batch == order.batch and order.limit then
+        local remaining = order.batch.remaining
+        local id = order.result.id
+        remaining[id] = (remaining[id] or order.limit) - reserved
+    end
     if watch and self.watch == watch then
-        if watch.candidate and (watch.candidate.result == order.result or self:IsPurchasePending(watch.candidate.result)) then
-            watch.candidate = nil
+        watch.candidate = nil
+        if outcome == "확인 필요" then
+            watch.pending = watch.pending + order.quantity
+        elseif confirmed and self:ApplyWatchPurchase(watch, order, confirmed) and not quantityUnknown then
+            message = "목표 수량을 구매했습니다. 매물 감시 중입니다."
         end
     elseif order.resumeWatch and (outcome == "완료" or outcome == "실패")
         and (not order.batch or (self.batch == order.batch and not self:GetBatchCandidate(order.batch.conditions))) then
-        if self:StartWatch(order.resumeWatch, message .. " 다음 매물을 감시합니다.") then return end
-    end
-    local nextOrder = self.order
-    if self.open and nextOrder and nextOrder.awaitingPurchase == order then
-        nextOrder.awaitingPurchase = nil
-        if nextOrder.stage == "discard" then
-            self:Update()
-        elseif outcome == "확인 필요" then
-            self:CancelQuote("이전 구매 결과를 확인할 수 없어 다음 견적을 취소했습니다.", true, "실패")
-        elseif nextOrder.stage == "quoted" then
-            self:Confirm()
-        else
-            self:Update()
+        local remaining = order.limit
+        if order.batch then
+            remaining = order.batch.remaining[order.result.id] or remaining
+        elseif remaining and confirmed then
+            remaining = remaining - confirmed
         end
-        return
+        if remaining == 0 then remaining = nil end
+        if self:StartWatch(order.resumeWatch, message .. " 다음 매물을 감시합니다.", remaining) then return end
     end
-    self:Update(not nextOrder and message or nil)
+    self:Update(message)
 end
 
 local function estimate(tiers, quantity, budget)
@@ -662,39 +666,59 @@ function Auction:MaxCommodityQuantity(listing, limit)
     return quantity
 end
 
-function Auction:OfferFor(result)
-    if not result.buyable then return end
-    if result.commodity then
-        local total, quantity = estimate(result.tiers, result.available, self.money())
+function Auction:OfferFor(result, condition, remaining, scope)
+    if remaining == 0 or not result.buyable then return end
+    if result.commodity and (not scope or scope == true) then
+        local wanted = math.min(remaining or result.available, result.available)
+        local total, quantity = estimate(result.tiers, wanted, self.money())
         if quantity == 0 then return end
-        return { result = result, quantity = quantity, total = total, unitPrice = math.ceil(total / quantity) }
+        return { result = result, condition = condition, quantity = quantity, total = total, limit = remaining,
+            unitPrice = math.ceil(total / quantity) }
+    elseif not result.commodity and (not remaining or result.quantity <= remaining)
+        and (not scope or type(scope) == "table" and scope[result.auctionID]) then
+        return { result = result, condition = condition, quantity = result.quantity, total = result.price, limit = remaining }
     end
-    return { result = result, quantity = result.quantity, total = result.price }
 end
 
-function Auction:FindCandidate(condition, listing, attempted)
+function Auction:FindCandidate(condition, remaining, scope, listing, attempted)
     for _, result in ipairs(self.results) do
         if (not listing or listing == result) and not self:IsPurchasePending(result) and (not attempted or not attempted[result])
             and result.id == condition.id and result.cap == condition.cap then
-            local candidate = self:OfferFor(result)
+            local candidate = self:OfferFor(result, condition, remaining, scope)
             if candidate then return candidate end
         end
     end
 end
 
 function Auction:IsPurchasePending(result)
-    local key = purchaseKey(result)
-    if self.pendingPurchases[key] then return true end
-    if result.commodity then
-        return self.inFlight[key] ~= nil and not self.watch
+    return self.pendingPurchases[purchaseKey(result)] ~= nil
+end
+
+function Auction:FindWatchCandidate(watch, listing)
+    local remaining = watch.remaining and math.max(0, watch.remaining - watch.pending)
+    return self:FindCandidate(watch.condition, remaining, watch.scope, listing)
+end
+
+function Auction:OfferCandidate()
+    local watch = self.watch
+    if not watch.scope and not watch.condition.quantity then
+        local remaining, scope = 0, {}
+        for _, result in ipairs(self.results) do
+            if result.commodity then
+                remaining, scope = result.available, true
+                break
+            elseif result.buyable then
+                remaining = remaining + result.quantity
+                scope[result.auctionID] = true
+            end
+        end
+        if remaining > 0 then watch.remaining, watch.scope = remaining, scope end
     end
-    local order = self.order
-    return self.inFlight[key] ~= nil or (order ~= nil and order.stage == "buying" and order.result.auctionID == key)
+    watch.candidate = self:FindWatchCandidate(watch)
 end
 
 function Auction:CanBuy()
-    if self.order and not (self.watch and self.order.watch == self.watch and self.order.stage == "buying") then return false end
-    return self.open and not (self.unanswered or (self.scan and not self.scan.watched))
+    return self.open and not (self.order or self.unanswered or (self.scan and not self.scan.watched))
 end
 
 function Auction:GetCandidate(condition, listing)
@@ -702,11 +726,12 @@ function Auction:GetCandidate(condition, listing)
     local watch = self.watch
     if watch then
         if not listing or not watch.candidate or listing == watch.candidate.result then return watch.candidate end
-        return self:FindCandidate(watch.condition, listing)
+        return self:FindWatchCandidate(watch, listing)
     end
     if condition and self.manualResults and not self.partial then
         local batch = self.batch
-        return self:FindCandidate(condition, listing, batch and batch.attempted)
+        local limit = batch and batch.remaining[condition.id] or condition.quantity
+        return self:FindCandidate(condition, limit, nil, listing, batch and batch.attempted)
     end
 end
 
@@ -721,7 +746,8 @@ function Auction:GetBatchCandidate(conditions)
         local condition = byID[result.id]
         if condition and condition.cap == result.cap and not self:IsPurchasePending(result)
             and (not batch or not batch.attempted[result]) then
-            local candidate = self:OfferFor(result)
+            local limit = batch and batch.remaining[result.id] or condition.quantity
+            local candidate = self:OfferFor(result, condition, limit)
             if candidate then return candidate end
         end
     end
@@ -731,7 +757,7 @@ function Auction:BuyAll(conditions)
     local candidate = self:GetBatchCandidate(conditions)
     if not candidate then return false end
     if not self.watch and not self.batch then
-        self.batch = { conditions = conditions, attempted = {} }
+        self.batch = { conditions = conditions, remaining = {}, attempted = {} }
     end
     return self:BuyOffer(candidate)
 end
@@ -775,7 +801,7 @@ function Auction:BeginInstantPurchase()
 end
 
 function Auction:Prepare(result, quantity, candidate)
-    if not self:CanBuy() or not result or not result.buyable then return false end
+    if not self.open or self.order or (self.scan and not self.scan.watched) or not result or not result.buyable then return false end
     if self:IsPurchasePending(result) then
         self:UpdatePurchase("이전 구매 결과를 확인하려면 우편함을 확인하세요.")
         return false
@@ -797,7 +823,10 @@ function Auction:Prepare(result, quantity, candidate)
     local order = { result = result, stage = "quoted", quantity = result.quantity, total = result.price,
         direct = direct, watch = self.watch }
     if direct and not order.watch then
-        order.resumeWatch = { id = result.id, name = result.name, cap = result.cap }
+        local condition = candidate.condition
+        order.resumeWatch = { id = result.id, name = result.name, cap = condition.cap,
+            quantity = condition.quantity, keepWatching = condition.keepWatching }
+        order.limit = candidate.limit
     end
     if result.commodity then
         if not quantity or quantity < 1 or quantity > result.available or quantity % 1 ~= 0 then
@@ -821,27 +850,13 @@ function Auction:Prepare(result, quantity, candidate)
         self.batch.attempted[result] = true
     end
     if (order.estimate or order.total) > self.money() then
-        if direct and not self.order then
+        if direct then
             self.order = order
             self:FinishOrder("소지한 골드가 부족합니다.", false, "실패", nil, "잔액 부족")
             return false
         end
         self:UpdatePurchase("소지한 골드가 부족합니다.")
         return false
-    end
-    -- Keep the foreground slot for the new click. Sent orders retain their own response and timeout.
-    local previous = self.order
-    if previous then
-        self.inFlight[purchaseKey(previous.result)] = previous
-    end
-    -- Commodity completion events have no order ID. Only one confirmation may be outstanding.
-    if result.commodity then
-        for _, purchase in pairs(self.inFlight) do
-            if purchase.result.commodity then
-                order.awaitingPurchase = purchase
-                break
-            end
-        end
     end
     self.order = order
     if result.commodity then
@@ -902,14 +917,14 @@ function Auction:Quote(unitPrice, total)
         end
         if order.stage == "quoted" then return end
         order.stage, order.total = "quoted", total
-        if order.direct and not order.awaitingPurchase then
+        if order.direct then
             self:Confirm()
             return
         end
-        self:UpdatePurchase(order.direct and "이전 구매 응답 후 다음 견적을 확정합니다." or "서버 견적을 확인한 뒤 구매를 확정하세요.")
+        self:UpdatePurchase("서버 견적을 확인한 뒤 구매를 확정하세요.")
         self.after(duration, function()
             if self.order == order and order.stage == "quoted" then
-                self:CancelQuote("견적이 만료됐습니다. 다시 조회하세요.", true, "실패", "견적 만료")
+                self:CancelQuote("견적이 만료됐습니다. 다시 조회하세요.", true)
             end
         end)
     end
@@ -917,7 +932,7 @@ end
 
 function Auction:Confirm()
     local order = self.order
-    if not self.open or not order or order.stage ~= "quoted" or order.awaitingPurchase then return false end
+    if not self.open or not order or order.stage ~= "quoted" then return false end
     local result, api = order.result, self.api
     if result.commodity then
         if api.GetQuoteDurationRemaining() <= 0 then
@@ -961,10 +976,10 @@ function Auction:Confirm()
     self.purchaseNote = nil
     order.commodityRevision = self.commodityRevision
     self.after(REQUEST_TIMEOUT, function()
-        if self.order == order or self.inFlight[purchaseKey(result)] == order then
+        if self.order == order then
             local message = order.priceChanged and "구매 요청 후 가격이 바뀌어 결과를 확인하지 못했습니다."
                 or "구매 응답을 확인하지 못했습니다."
-            self:FinishOrder(message .. " 우편함을 확인하세요.", true, nil, nil, nil, order)
+            self:FinishOrder(message .. " 우편함을 확인하세요.", true)
         end
     end)
     if result.commodity then
@@ -1023,19 +1038,24 @@ function Auction:FinishPendingPurchase(key, pending, quantity)
         receipt.reason = "수량 미확인"
     end
     receipt.total = quantity == pending.quantity and not pending.priceChanged and pending.total or nil
+    local accounted = quantity or pending.quantity
     self.pendingPurchases[key] = nil
+    if pending.batch and self.batch == pending.batch and pending.limit then
+        local remaining = pending.batch.remaining
+        remaining[receipt.id] = remaining[receipt.id] + pending.quantity - accounted
+    end
+    local watch = pending.watch
+    if watch and self.watch == watch then
+        watch.pending = watch.pending - pending.quantity
+        self:ApplyWatchPurchase(watch, pending, accounted)
+        watch.candidate = nil
+    end
     self:Update(not self.order and receipt.message or nil)
 end
 
 function Auction:CommoditySucceeded()
     local active = self.order
     local order = active and active.stage == "buying" and active.result.commodity and active or nil
-    for _, previous in pairs(self.inFlight) do
-        if previous.result.commodity then
-            if order then return end
-            order = previous
-        end
-    end
     local pendingKey
     for key, pending in pairs(self.pendingPurchases) do
         if pending.result.commodity then
@@ -1049,9 +1069,9 @@ function Auction:CommoditySucceeded()
         return
     end
     order.commoditySucceeded = true
-    -- Allow the quantity-bearing event to arrive before recording an unknown quantity.
+    -- Give the quantity-bearing event time to arrive before accounting for the full requested quantity.
     self.after(COMMODITY_DETAILS_GRACE, function()
-        self:FinishOrder("구매 완료", true, nil, nil, nil, order)
+        if self.order == order then self:FinishOrder("구매 완료", true) end
     end)
 end
 
@@ -1064,27 +1084,6 @@ function Auction:OnEvent(event, value, other)
     if event == "COMMODITY_PURCHASED" and value and self.commoditySuccessOnly[value] then return end
     local key = event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and value
         or (event == "COMMODITY_PURCHASED" and value and commodityPurchaseKey(value))
-    local previous = key and self.inFlight[key]
-    if previous then
-        local quantity = purchasedQuantity(previous, event, value, other)
-        if quantity then self:FinishOrder("구매 완료", true, "완료", quantity, nil, previous) end
-        return
-    end
-    if event == "COMMODITY_PURCHASE_FAILED" or (event == "AUCTION_HOUSE_SHOW_ERROR" and not self.sendingSearch) then
-        local failed
-        for _, purchase in pairs(self.inFlight) do
-            if event == "AUCTION_HOUSE_SHOW_ERROR" or purchase.result.commodity then
-                -- An unkeyed error cannot identify one of multiple outstanding requests.
-                if failed or (self.order and (self.order.stage == "buying" or event == "AUCTION_HOUSE_SHOW_ERROR")) then return end
-                failed = purchase
-            end
-        end
-        if failed then
-            local message, reason = purchaseError(value)
-            self:FinishOrder(message, true, "실패", nil, reason, failed)
-            return
-        end
-    end
     local pending = key and self.pendingPurchases[key]
     -- A commodity result can only be matched if no external confirmation has intervened.
     local lateQuantity = pending and (not pending.result.commodity or pending.commodityRevision == self.commodityRevision)
