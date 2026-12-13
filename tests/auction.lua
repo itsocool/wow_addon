@@ -430,12 +430,46 @@ do
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(#env.engine:VisibleResults() == 0, "The response from a search sent before the purchase must not restore cleared rows")
 
-    env:advance(0.81)
+    env:advance(0.4)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env:advance(0.41)
     assert(env:count("SendSearchQuery") == 3)
     env.commodities = { { unitPrice = 15, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local rows = env.engine:VisibleResults()
     assert(#rows == 1 and rows[1].unitPrice == 15, "The next search can populate the list while the purchase is pending")
+end
+
+for _, state in ipairs({ "queued", "sent", "stopped", "throttled" }) do
+    local env = watchSetup(2)
+    watchResults(env)
+    env:advance(state == "queued" and 0.3 or 0.81)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env.engine:OnEvent("COMMODITY_PURCHASE_FAILED")
+    local failedAt = env.now
+    local searches = env:count("SendSearchQuery")
+    assert(not env.engine.scan.job.sent and not env.engine.unanswered)
+    env:advance(0.2)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(not env.engine:GetCandidate())
+    if state == "stopped" then env.engine:Stop() end
+    if state == "throttled" then env.ready = false end
+    env:advance(0.599)
+    assert(env:count("SendSearchQuery") == searches)
+    env:advance(0.002)
+    if state == "stopped" or state == "throttled" then
+        assert(env:count("SendSearchQuery") == searches)
+        env.ready = true
+        env:advance(0.8)
+        assert(env:count("SendSearchQuery") == searches + (state == "throttled" and 1 or 0))
+    else
+        assert(env:count("SendSearchQuery") == searches + 1)
+        assert(math.abs(env.calls[#env.calls].at - failedAt - 0.8) < 0.000001)
+        env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+        assert(env.engine:GetCandidate())
+    end
+    assert(env:count("StartCommoditiesPurchase") == 1)
 end
 
 do

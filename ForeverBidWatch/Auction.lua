@@ -631,7 +631,11 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     end
     if watch and self.watch == watch then
         watch.candidate = nil
-        if outcome == "확인 필요" then
+        if outcome == "실패" then
+            -- Replacing the scan invalidates its callbacks. Request schedules the next watch interval.
+            self.scan, self.unanswered, self.partial = nil, nil, nil
+            self:Scan({ watch.condition }, false, true)
+        elseif outcome == "확인 필요" then
             watch.pending = watch.pending + order.quantity
         elseif confirmed and self:ApplyWatchPurchase(watch, order, confirmed) and not quantityUnknown then
             message = "목표 수량을 구매했습니다. 매물 감시 중입니다."
