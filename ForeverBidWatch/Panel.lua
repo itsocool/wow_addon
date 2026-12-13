@@ -67,12 +67,16 @@ local function band(parent, x, y, width, height)
     return texture
 end
 
-local conditions = section("구매 조건", 228, 440, 7, -7)
-local search = section("검색 결과", 530, 261, 243, -7)
+local columnHeight, sectionGap = 440, 8
+local availableHeight = columnHeight - sectionGap
+local searchHeight = math.floor(availableHeight * 0.35 + 0.5)
+local historyHeight = availableHeight - searchHeight
+local conditions = section("구매 조건", 228, columnHeight, 7, -7)
+local search = section("검색 결과", 530, searchHeight, 243, -7)
 local searchActivity = text(search, 361, -13, 56, "GameFontNormalSmall")
 searchActivity:SetText("검색 중…")
 searchActivity:Hide()
-local history = section("구매 결과", 530, 171, 243, -276)
+local history = section("구매 결과", 530, historyHeight, 243, -7 - searchHeight - sectionGap)
 local status = text(panel, 15, -454, 635)
 status:SetMaxLines(2)
 local version = C_AddOns.GetAddOnMetadata(addonName, "Version")
@@ -199,17 +203,12 @@ text(conditions, 157, -333, 49, "GameFontNormalSmall"):SetText("코퍼")
 local goldInput = editBox(conditions, 72, 16, -348, true, 7)
 local silverInput = editBox(conditions, 45, 101, -348, true, 2)
 local copperInput = editBox(conditions, 45, 159, -348, true, 2)
-text(conditions, 14, -386, 65, "GameFontNormalSmall"):SetText("구매 수량")
-local targetInput = editBox(conditions, 54, 75, -380, false, 16)
-local keepWatching = CreateFrame("CheckButton", addonName .. "KeepWatching", conditions, "UICheckButtonTemplate")
-keepWatching:SetSize(24, 24)
-keepWatching:SetPoint("TOPLEFT", 134, -380)
-text(conditions, 159, -386, 59, "GameFontNormalSmall"):SetText("목표 반복")
-local conditionInputs = { itemInput, goldInput, silverInput, copperInput, targetInput }
+local conditionInputs = { itemInput, goldInput, silverInput, copperInput }
 
+local purchaseHeight = 48
 local purchase = CreateFrame("Frame", nil, search)
-purchase:SetPoint("TOPLEFT", 8, -204)
-purchase:SetSize(514, 48)
+purchase:SetPoint("TOPLEFT", 8, purchaseHeight - searchHeight)
+purchase:SetSize(514, purchaseHeight)
 band(purchase, 0, 0, 514, 1)
 local purchaseText = text(purchase, 5, -9, 239)
 purchaseText:SetMaxLines(2)
@@ -223,7 +222,6 @@ end
 
 local function clearCondition()
     editing, inputItemID, inputItemText = nil, nil, nil
-    keepWatching:SetChecked(false)
     for _, input in ipairs(conditionInputs) do
         input:SetText("")
         input:ClearFocus()
@@ -247,8 +245,6 @@ local function editCondition(data)
     goldInput:SetNumber(math.floor(data.cap / 10000))
     silverInput:SetNumber(math.floor(data.cap / 100) % 100)
     copperInput:SetNumber(data.cap % 100)
-    targetInput:SetText(data.quantity and string.format("%.0f", data.quantity) or "")
-    keepWatching:SetChecked(data.keepWatching == true)
     render()
 end
 
@@ -296,20 +292,21 @@ local function resultCandidate(condition, data)
 end
 
 local scrollWidth = 492
-local function makeScrollList(parent, height)
+local function makeScrollList(parent, bottom)
+    local top = 53
+    local height = math.floor((bottom - top - 4) / rowHeight) * rowHeight
     local list = CreateFrame("Frame", nil, parent, "WowScrollBoxList")
-    list:SetPoint("TOPLEFT", 8, -53)
+    list:SetPoint("TOPLEFT", 8, -top)
     list:SetSize(scrollWidth, height)
     local scrollBar = CreateFrame("EventFrame", nil, parent, "MinimalScrollBar")
-    scrollBar:SetPoint("TOPLEFT", 506, -54)
+    scrollBar:SetPoint("TOPLEFT", 506, -top - 1)
     scrollBar:SetHeight(height - 2)
     local empty = text(parent, 8, -71, scrollWidth, "GameFontDisable")
     empty:SetJustifyH("CENTER")
     return list, scrollBar, empty
 end
 
-local historyRowCount = 4
-local historyList, historyScrollBar, historyEmpty = makeScrollList(history, historyRowCount * rowHeight)
+local historyList, historyScrollBar, historyEmpty = makeScrollList(history, historyHeight)
 local scrollHistoryOnRender
 local clearHistory = button(history, "모두 삭제", 90, 426, -7, function()
     historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
@@ -349,7 +346,7 @@ local function buyResult(row, mouseButton)
     end
 end
 
-local resultList, resultScrollBar, resultsEmpty = makeScrollList(search, 6 * rowHeight)
+local resultList, resultScrollBar, resultsEmpty = makeScrollList(search, searchHeight - purchaseHeight)
 
 local function bindResultRow(row, data)
     if row.data ~= data then row.clickedResult = nil end
@@ -545,24 +542,18 @@ local function saveWatch(owner)
         engine:Update("상한가를 1코퍼 이상으로 입력하세요.")
         return
     end
-    local quantityText = targetInput:GetText():match("^%s*(.-)%s*$")
-    local target = quantityText:match("^%d+$") and tonumber(quantityText)
-    if quantityText ~= "" and (not target or target < 1 or target > 9007199254740991) then
-        engine:Update("구매 수량에 양의 정수를 입력하거나 빈칸으로 두세요.")
-        return
-    end
-    findInputItem(owner, { cap = cap, quantity = target or nil, keepWatching = keepWatching:GetChecked() or nil })
+    findInputItem(owner, { cap = cap })
 end
 
-local save = button(conditions, "저장", 62, 12, -410, saveWatch)
+local save = button(conditions, "저장", 62, 12, -380, saveWatch)
 local findItem = button(conditions, "검색", 62, 154, -305, function(owner) findInputItem(owner) end)
-local newCondition = button(conditions, "새 조건", 66, 80, -410, function()
+local newCondition = button(conditions, "새 조건", 66, 80, -380, function()
     if isBusy() then return end
     clearCondition()
     itemInput:SetFocus()
     render()
 end)
-local remove = button(conditions, "삭제", 62, 152, -410, function()
+local remove = button(conditions, "삭제", 62, 152, -380, function()
     if isBusy() or not editing then return end
     local watches = ForeverBidWatchDB.watches
     for index, watch in ipairs(watches) do
@@ -598,9 +589,7 @@ local start = button(search, "구매 감시 시작", 122, 104, -7, function()
     end
     selected = nil
     resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
-    engine:StartWatch({
-        id = editing.id, name = name, cap = editing.cap, quantity = editing.quantity, keepWatching = editing.keepWatching,
-    })
+    engine:StartWatch({ id = editing.id, name = name, cap = editing.cap })
 end)
 local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
     if engine.watch then engine:Stop(true) end
@@ -693,7 +682,6 @@ render = function()
     local job = engine.scan and engine.scan.watched and engine.scan.job
     searchActivity:SetShown(job and job.sent == true or false)
     save:SetEnabled(not busy)
-    keepWatching:SetEnabled(not busy)
     newCondition:SetEnabled(not busy)
     remove:SetEnabled(not busy and editing ~= nil)
     favorites:SetEnabled(not busy and not engine.unanswered)
@@ -726,7 +714,7 @@ render = function()
         scrollHistoryOnRender = nil
         historyList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
     end
-    showPurchase(order, candidate)
+    showPurchase(order, candidate or (engine.watch and engine.watch.candidate))
     local message = engine.message or ""
     if purchaseNote and #engine.quickResults > 0 then
         status:SetText(purchaseNote)
@@ -789,6 +777,9 @@ events:SetScript("OnEvent", function(self, event, value, other)
     if event == "ADDON_LOADED" and value == addonName then
         ForeverBidWatchDB = ForeverBidWatchDB or {}
         ForeverBidWatchDB.watches = ForeverBidWatchDB.watches or {}
+        for _, condition in ipairs(ForeverBidWatchDB.watches) do
+            condition.quantity, condition.keepWatching = nil, nil
+        end
         engine = addon.NewAuction(api, C_Timer.After, GetMoney, render, {
             { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false },
         })

@@ -333,11 +333,11 @@ do
 end
 
 local watchedKey = { itemID = 1, itemLevel = 0 }
-local function watchSetup(quantity, keepWatching, cap)
+local function watchSetup(available, cap)
     local env = setup()
     env.browse = { { itemKey = watchedKey }, { itemKey = { itemID = 2 } } }
-    env.commodities = { { unitPrice = 20, quantity = 5 } }
-    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = cap or 2000, quantity = quantity, keepWatching = keepWatching }))
+    env.commodities = { { unitPrice = 20, quantity = available or 5 } }
+    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = cap or 2000 }))
     return env
 end
 
@@ -349,7 +349,7 @@ local function watchResults(env, event)
 end
 
 do
-    local env = watchSetup(nil, false, 100)
+    local env = watchSetup(nil, 100)
     local soundPath = "Interface\\AddOns\\ForeverBidWatch\\CashRegister.ogg"
     env.commodities = { { unitPrice = 101, quantity = 1 } }
     watchResults(env)
@@ -374,7 +374,7 @@ do
 end
 
 do
-    local env = watchSetup(17, false, 100)
+    local env = watchSetup(nil, 100)
     env.money = 240
     env.commodities = {
         { unitPrice = 20, quantity = 100, containsAccountItem = true },
@@ -388,7 +388,7 @@ do
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 240)
     assert(env:count("ConfirmCommoditiesPurchase") == 1 and env.calls[#env.calls][3] == 12)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 12)
-    assert(env.engine.watch.remaining == 5)
+    assert(env.engine.watch and env.engine.quickResults[1].quantity == 12)
 end
 
 do
@@ -494,8 +494,9 @@ do
     env:advance(0.81)
     assert(env:count("SendSearchQuery") == 4)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
-    assert(env.engine.watch.remaining == 0 and not env.engine:GetCandidate())
+    assert(env.engine:GetCandidate().total == 60, "An earlier purchase must not clear the latest offer")
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:GetCandidate().quantity == 4)
     env:advance(0.81)
     assert(env:count("SendSearchQuery") == 5)
     env.engine:Stop()
@@ -511,11 +512,11 @@ do
     watchResults(env)
     local rows = env.engine:VisibleResults()
     assert(#rows == 1 and rows[1].quantity == 4 and rows[1].price == 80)
-    assert(env.engine.watch and not env.engine.watch.scope and not env.engine:BuyCandidate())
+    assert(env.engine.watch and not env.engine:BuyCandidate())
 end
 
 do
-    local env = watchSetup(7)
+    local env = watchSetup(5)
     env.ready = false
     env:advance(0.79)
     assert(not env.checks)
@@ -538,22 +539,23 @@ do
     assert(env:count("StartCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 0)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 19, 95)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 19, 95)
-    assert(env:count("ConfirmCommoditiesPurchase") == 1 and watch.remaining == 7)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and env.engine.order.quantity == 5)
     env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
-    assert(watch.remaining == 7)
+    assert(#env.engine.quickResults == 0)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 3)
     local receipt = env.engine.quickResults[1]
-    assert(watch.remaining == 4 and receipt.quantity == 3)
+    assert(receipt.quantity == 3)
     assert(receipt.requestedUnitPrice == 20 and receipt.requestedQuantity == 5, "Keep the instant-buy values even if the quote or confirmed quantity changes")
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     env:advance(0.81)
+    env.commodities[1].quantity = 4
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 3)
     assert(watch.candidate.quantity == 4)
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 80)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 4)
-    assert(env.engine.watch == watch and watch.remaining == 0)
+    assert(env.engine.watch == watch and env.engine.quickResults[1].quantity == 4)
     assert(not env.engine:GetCandidate(watch.condition))
 end
 
@@ -592,13 +594,13 @@ do
     env:advance(0.15)
     env.commodities = { { unitPrice = 18, quantity = 4 } }
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    assert(env.engine:GetCandidate().quantity == 3 and env.engine:BuyCandidate())
-    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 18, 54)
+    assert(env.engine:GetCandidate().quantity == 4 and env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 18, 72)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
-    assert(env.engine.order and env.engine.order.quantity == 3, "A delayed quantity event must not finish the next order")
+    assert(env.engine.order and env.engine.order.quantity == 4, "A delayed quantity event must not finish the next order")
     env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
     env:advance(0.66)
-    assert(not env.engine.order and env.engine.watch.remaining == 0 and env:count("ConfirmCommoditiesPurchase") == 2)
+    assert(not env.engine.order and env.engine.watch and env:count("ConfirmCommoditiesPurchase") == 2)
 end
 
 do
@@ -638,7 +640,7 @@ do
     env:advance(1)
     env.partial = true
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    assert(not env.engine.watch.remaining and not env.engine.watch.candidate)
+    assert(not env.engine.watch.candidate)
     env:advance(1)
     env.partial = false
     env.commodities[1].quantity = 6
@@ -649,9 +651,9 @@ do
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
     env.commodities[1].quantity = 100
     watchResults(env)
-    assert(env.engine.watch.candidate.quantity == 4)
+    assert(env.engine.watch.candidate.quantity == 100, "Each refresh must use the current stock")
     assert(env.engine:BuyCandidate())
-    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 80)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 2000)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
     env.commodities = {}
     watchResults(env)
@@ -661,7 +663,7 @@ end
 do
     local env = watchSetup(2)
     env.items = { [0] = {
-        { auctionID = 1, buyoutAmount = 5, quantity = 3 },
+        { auctionID = 1, buyoutAmount = 5, quantity = 3, containsOwnerItem = true },
         { auctionID = 2, buyoutAmount = 20, quantity = 1 },
     } }
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
@@ -674,9 +676,9 @@ do
     assert(env.engine:BuyCandidate() and not env.engine:BuyCandidate())
     assert(#env.engine:VisibleResults() == 0, "A submitted item buyout must clear the results")
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
-    assert(env.engine.watch.remaining == 2)
+    assert(env.engine.order and env.engine.order.result.auctionID == 2)
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)
-    assert(env.engine.watch.remaining == 1 and env:count("PlaceBid") == 1)
+    assert(env.engine.watch and not env.engine.order and env:count("PlaceBid") == 1)
 end
 
 do
@@ -690,13 +692,12 @@ do
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
     env.items[0] = {
         { auctionID = 3, buyoutAmount = 1, quantity = 1 },
-        { auctionID = 1, buyoutAmount = 5, quantity = 1 },
         { auctionID = 2, buyoutAmount = 20, quantity = 1 },
     }
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
-    assert(env.engine.watch.candidate.result.auctionID == 2)
+    assert(env.engine.watch.candidate.result.auctionID == 3, "New listings must be eligible on the next refresh")
     assert(env.engine:BuyCandidate())
-    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 3)
     assert(env.engine.watch and not env.engine:BuyCandidate())
 end
 
@@ -765,6 +766,7 @@ do
     assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == 1)
     assert(env.engine.watch and env.engine.scan and env:count("SendBrowseQuery") == 1)
     assert(env:count("SendSearchQuery") == 3, "A timed-out watch query must be retried")
+    env.commodities[1].quantity = 1
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine.scan and not env.engine.unanswered)
     assert(env.engine.watch and #env.engine:VisibleResults() == 1 and env.engine:GetCandidate().quantity == 1)
@@ -784,6 +786,56 @@ do
     assert(env:count("SendBrowseQuery") == 2)
 end
 
+for _, firstReply in ipairs({ 1, 2 }) do
+    local env = watchSetup()
+    env.items = { [0] = {
+        { auctionID = 1, buyoutAmount = 10, quantity = 1 },
+        { auctionID = 2, buyoutAmount = 20, quantity = 2 },
+    } }
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine:BuyCandidate())
+    watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
+    assert(env.engine:GetCandidate().result.auctionID == 2)
+    assert(not env.engine:BuyCandidate(nil, env.engine.results[1]))
+    assert(env.engine:BuyCandidate() and env:count("PlaceBid") == 2)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", firstReply)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 3 - firstReply)
+    env:advance(9)
+    local receipts = env.engine.quickResults
+    assert(#receipts == 2 and receipts[2].quantity == firstReply and receipts[1].quantity == 3 - firstReply)
+end
+
+for _, reply in ipairs({ "success", "timeout", "expired" }) do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env:advance(0.81)
+    env.commodities = { { unitPrice = 15, quantity = 4 } }
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:GetCandidate().total == 60 and env.engine:BuyCandidate())
+    assert(env:count("StartCommoditiesPurchase") == 2)
+    env.duration = 10
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 15, 60)
+    assert(env:count("ConfirmCommoditiesPurchase") == 1 and not env.engine:BuyCandidate())
+    if reply == "timeout" then
+        env:advance(8)
+        assert(env.engine.quickResults[1].status == "확인 필요")
+        assert(not env.engine.order and env:count("ConfirmCommoditiesPurchase") == 1)
+    else
+        if reply == "expired" then env.duration = 0 end
+        env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+        assert(env.engine.quickResults[1].quantity == 2)
+        if reply == "expired" then
+            assert(not env.engine.order and env:count("ConfirmCommoditiesPurchase") == 1)
+        else
+            assert(env:count("ConfirmCommoditiesPurchase") == 2)
+            env.engine:OnEvent("COMMODITY_PURCHASED", 1, 4)
+            assert(#env.engine.quickResults == 2 and env.engine.quickResults[1].total == 60)
+        end
+    end
+end
+
 do
     local env = watchSetup(3)
     env.items = { [0] = {
@@ -794,16 +846,16 @@ do
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
     assert(env.engine:BuyCandidate())
     env:advance(8.01)
-    assert(env.engine.quickResults[1].status == "확인 필요" and env.engine.watch.remaining == 3)
+    assert(env.engine.quickResults[1].status == "확인 필요" and env.engine.watch)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     env:advance(1)
     env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", watchedKey)
-    assert(env.engine:GetCandidate().result.auctionID == 3, "Only the unconfirmed listing and reserved quantity should be restricted")
+    assert(env.engine:GetCandidate().result.auctionID == 2, "An unconfirmed listing must leave other bundles eligible")
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 1)
-    assert(env.engine.order.result.auctionID == 3 and env.engine.watch.remaining == 1)
-    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 3)
-    assert(env.engine.watch.remaining == 0 and env.engine.quickResults[2].status == "완료")
+    assert(env.engine.order.result.auctionID == 2)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 2)
+    assert(env.engine.watch and not env.engine.order and env.engine.quickResults[2].status == "완료")
 end
 
 do
@@ -847,13 +899,13 @@ do
 end
 
 do
-    local env = watchSetup(1, true)
+    local env = watchSetup(1)
     watchResults(env)
     local watch = env.engine.watch
     assert(watch.candidate.quantity == 1 and env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 20)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
-    assert(env.engine.watch == watch and watch.remaining == 1)
+    assert(env.engine.watch == watch and not env.engine.order)
     watchResults(env)
     assert(watch.candidate.quantity == 1 and env:count("ConfirmCommoditiesPurchase") == 1)
     env.engine:Stop()
@@ -864,23 +916,23 @@ do
 end
 
 do
-    local env = watchSetup(2, true)
+    local env = watchSetup()
     env.items = { [0] = {
         { auctionID = 1, buyoutAmount = 5, quantity = 3 },
         { auctionID = 2, buyoutAmount = 10, quantity = 1 },
         { auctionID = 3, buyoutAmount = 20, quantity = 2 },
     } }
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
-    assert(not env.engine:BuyCandidate(nil, env.engine.results[1]))
+    assert(env.engine:GetCandidate(nil, env.engine.results[1]).quantity == 3)
     assert(env.engine:BuyCandidate(nil, env.engine.results[3]))
     local call = env.calls[#env.calls]
     assert(call[1] == "PlaceBid" and call[2] == 3 and call[3] == 20)
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 3)
-    assert(env.engine.watch and env.engine.watch.remaining == 2 and env.engine.scan)
+    assert(env.engine.watch and env.engine.scan)
 end
 
 do
-    local env = watchSetup(1, true)
+    local env = watchSetup(1)
     watchResults(env)
     assert(env.engine:BuyCandidate())
     env:advance(8.01)
@@ -889,16 +941,16 @@ do
 end
 
 do
-    local env = watchSetup(nil, true)
+    local env = watchSetup()
     watchResults(env)
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 3)
     local watch = env.engine.watch
-    assert(watch.remaining == 2)
+    assert(watch == env.engine.watch and not env.engine.order)
     env.commodities = {}
     watchResults(env)
-    assert(env.engine.watch == watch and not watch.scope and not watch.remaining)
+    assert(env.engine.watch == watch and not watch.candidate)
     env.commodities = { { unitPrice = 22, quantity = 6 } }
     watchResults(env)
     assert(watch.candidate.quantity == 6 and env:count("ConfirmCommoditiesPurchase") == 1)
@@ -908,7 +960,7 @@ do
     local env = setup()
     local keyA, keyB = { itemID = 1, itemLevel = 1 }, { itemID = 2, itemLevel = 2 }
     local conditions = {
-        { id = 1, name = "First", cap = 25, quantity = 1 },
+        { id = 1, name = "First", cap = 25 },
         { id = 2, name = "Second", cap = 25 },
     }
     env.browse = { { itemKey = keyA }, { itemKey = keyB } }
@@ -927,7 +979,9 @@ do
     assert(env.calls[#env.calls][2] == 11 and not env.engine:BuyAll(conditions))
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 11)
     env:advance(1)
-    assert(env:count("PlaceBid") == 1 and not env.engine:GetCandidate(conditions[1], env.engine.results[1]))
+    assert(env:count("PlaceBid") == 1 and env.engine:GetCandidate(conditions[1]).result.auctionID == 12)
+    assert(env.engine:BuyAll(conditions) and env.calls[#env.calls][2] == 12)
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 12)
     assert(env.engine:BuyAll(conditions))
     assert(env.calls[#env.calls][2] == 21)
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 21)
@@ -936,36 +990,36 @@ do
     env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 22)
     assert(env.engine.watch and env.engine.watch.condition.id == 2 and env.engine.scan)
     env.engine:Stop()
-    assert(not env.engine:BuyAll(conditions) and env:count("PlaceBid") == 3)
+    assert(not env.engine:BuyAll(conditions) and env:count("PlaceBid") == 4)
 end
 
 do
     local env = setup()
     local listing = commoditySearch(env)
-    local condition = { id = listing.id, cap = listing.cap, quantity = 4, keepWatching = true }
+    local condition = { id = listing.id, cap = listing.cap }
     assert(env.engine:BuyAll({ condition }))
     assert(not env.engine.watch and not env.engine.scan)
-    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 90, 360)
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 95, 660)
     assert(env:count("ConfirmCommoditiesPurchase") == 1 and not env.engine.watch)
     env.engine:OnEvent("COMMODITY_PURCHASED", listing.id, 2)
-    assert(env.engine.watch and env.engine.watch.condition.name == "Ore" and env.engine.watch.remaining == 2)
+    assert(env.engine.watch and env.engine.watch.condition.name == "Ore")
     assert(env.engine.scan.watched and env:count("StartCommoditiesPurchase") == 1)
 end
 
 do
     local env = setup()
     local listing = commoditySearch(env)
-    local condition = { id = listing.id, cap = listing.cap, quantity = 1 }
+    local condition = { id = listing.id, cap = listing.cap }
     assert(env.engine:BuyCandidate(condition, listing))
     env:advance(8.01)
-    assert(env.engine.watch and env.engine.scan and env.engine.watch.remaining == 1)
+    assert(env.engine.watch and env.engine.scan)
     assert(#env.engine.quickResults == 0 and env:count("ConfirmCommoditiesPurchase") == 0)
 end
 
 do
     local env = setup()
     local listing = commoditySearch(env)
-    local condition = { id = listing.id, cap = listing.cap, quantity = 1 }
+    local condition = { id = listing.id, cap = listing.cap }
     assert(env.engine:BuyAll({ condition }))
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
     env.engine:Stop()
@@ -976,7 +1030,7 @@ end
 do
     local env = setup()
     local listing = commoditySearch(env)
-    local condition = { id = listing.id, cap = listing.cap, quantity = 1 }
+    local condition = { id = listing.id, cap = listing.cap }
     assert(env.engine:BuyCandidate(condition, listing))
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 80, 80)
     env:advance(9)
