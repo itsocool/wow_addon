@@ -195,7 +195,7 @@ do
     assert(env.engine:Confirm())
     env.engine:Close()
     local unanswered = env.engine.quickResults[1]
-    assert(unanswered.status == "확인 필요" and unanswered.quantity == nil and unanswered.total == nil)
+    assert(unanswered.status == "응답 오류" and unanswered.quantity == nil and unanswered.total == nil)
     env.engine:ClearPurchaseResults()
     assert(#env.engine.quickResults == 0)
     env.engine:OnEvent("COMMODITY_PURCHASED", result.id, 1)
@@ -333,11 +333,11 @@ do
 end
 
 local watchedKey = { itemID = 1, itemLevel = 0 }
-local function watchSetup(available, cap)
+local function watchSetup(available, cap, intervalMs)
     local env = setup()
     env.browse = { { itemKey = watchedKey }, { itemKey = { itemID = 2 } } }
     env.commodities = { { unitPrice = 20, quantity = available or 5 } }
-    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = cap or 2000 }))
+    assert(env.engine:StartWatch({ id = 1, name = "Ore", cap = cap or 2000, intervalMs = intervalMs }))
     return env
 end
 
@@ -438,6 +438,27 @@ do
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     local rows = env.engine:VisibleResults()
     assert(#rows == 1 and rows[1].unitPrice == 15, "The next search can populate the list while the purchase is pending")
+end
+
+for _, intervalMs in ipairs({ 400, 900 }) do
+    local env = watchSetup(2, nil, intervalMs)
+    watchResults(env)
+    local started = env.now
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env:advance(0.651)
+    assert(not env.engine.order and env.engine.quickResults[1].status == "응답 오류")
+    local searches = env:count("SendSearchQuery")
+    -- At timeout the 400 ms query is in flight, while the 900 ms query is still queued.
+    local due = started + (intervalMs == 400 and 0.8 or 0.9)
+    env:advance(due - env.now - 0.001)
+    assert(env:count("SendSearchQuery") == searches)
+    env:advance(0.002)
+    assert(env:count("SendSearchQuery") == searches + 1)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:GetCandidate() and env:count("ConfirmCommoditiesPurchase") == 1)
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
+    assert(#env.engine.quickResults == 1 and env.engine.quickResults[1].status == "완료")
 end
 
 for _, state in ipairs({ "queued", "sent", "stopped", "throttled" }) do
@@ -792,11 +813,11 @@ do
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 21, 42)
     env:advance(10)
-    assert(env.engine.quickResults[1].status == "확인 필요" and env.engine.watch)
+    assert(env.engine.quickResults[1].status == "응답 오류" and env.engine.watch)
     assert(env.engine.quickResults[1].message:find("가격이 바뀌어", 1, true))
     assert(env:count("ConfirmCommoditiesPurchase") == 1 and env:count("SendBrowseQuery") == 1)
     env.engine:OnEvent("COMMODITY_PURCHASED", 99, 1)
-    assert(env.engine.quickResults[1].status == "확인 필요")
+    assert(env.engine.quickResults[1].status == "응답 오류")
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
     assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == 1)
     assert(env.engine.watch and env.engine.scan and env:count("SendBrowseQuery") == 1)
@@ -828,16 +849,16 @@ do
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     env:advance(0.66)
     local first = env.engine.quickResults[1]
-    assert(first.status == "확인 필요" and env:count("StartCommoditiesPurchase") == 1)
+    assert(first.status == "응답 오류" and env:count("StartCommoditiesPurchase") == 1)
     env.commodities[1].quantity = 5
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine:BuyCandidate() and env:count("StartCommoditiesPurchase") == 2)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
     assert(env:count("ConfirmCommoditiesPurchase") == 2)
     env.engine:OnEvent("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Ore", 2)
-    assert(first.status == "확인 필요" and env.engine.order)
+    assert(first.status == "응답 오류" and env.engine.order)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
-    assert(first.status == "확인 필요" and env.engine.order, "An ambiguous reply must not finish the retry")
+    assert(first.status == "응답 오류" and env.engine.order, "An ambiguous reply must not finish the retry")
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 5)
     assert(env.engine.quickResults[1].quantity == 5 and not env.engine.order)
 end
@@ -852,7 +873,7 @@ do
     watchResults(env, "ITEM_SEARCH_RESULTS_UPDATED")
     assert(env.engine:BuyCandidate())
     env:advance(8.01)
-    assert(env.engine.quickResults[1].status == "확인 필요" and env.engine.watch)
+    assert(env.engine.quickResults[1].status == "응답 오류" and env.engine.watch)
     env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     env:advance(1)
     env.engine:OnEvent("ITEM_SEARCH_RESULTS_UPDATED", watchedKey)
@@ -872,7 +893,7 @@ do
     env:advance(8.01)
     env.engine:ExternalQuery(true, "ConfirmCommoditiesPurchase")
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
-    assert(env.engine.quickResults[1].status == "확인 필요" and not env.engine:BuyCandidate())
+    assert(env.engine.quickResults[1].status == "응답 오류" and not env.engine:BuyCandidate())
 end
 
 for _, receivesReply in ipairs({ true, false }) do
@@ -1045,8 +1066,8 @@ do
     env:advance(0.649)
     assert(env.engine.order and #env.engine.quickResults == 0)
     env:advance(0.002)
-    assert(env.engine.quickResults[1].status == "확인 필요")
-    assert(not env.engine.watch and not env.engine.scan and env:count("ConfirmCommoditiesPurchase") == 1)
+    assert(env.engine.quickResults[1].status == "응답 오류")
+    assert(env.engine.watch and env.engine.scan and env:count("ConfirmCommoditiesPurchase") == 1)
 end
 
 do
