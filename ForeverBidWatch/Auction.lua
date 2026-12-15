@@ -940,9 +940,19 @@ end
 local function purchasedQuantity(order, event, value, quantity)
     if not order.result.commodity and event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and value == order.result.auctionID then
         return order.quantity
-    elseif order.result.commodity and event == "COMMODITY_PURCHASED" and value == order.result.id
-        and type(quantity) == "number" and quantity > 0 and quantity <= order.quantity and quantity % 1 == 0 then
+    end
+    if not order.result.commodity or type(quantity) ~= "number" or quantity < 1
+        or quantity > order.quantity or quantity % 1 ~= 0 then return end
+    if event == "COMMODITY_PURCHASED" and value == order.result.id then
         return quantity
+    elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" and type(value) == "string" then
+        -- The auction chat notification carries a localized name or item link.
+        local id = tonumber(value:match("|Hitem:(%d+)[:|]"))
+        if id then
+            if id == order.result.id then return quantity end
+        elseif value ~= "" and value == order.result.name then
+            return quantity
+        end
     end
 end
 
@@ -998,7 +1008,8 @@ function Auction:OnEvent(event, value, other)
     end
     -- Once a quantity-free success was used, a later quantity event for the same item could belong to it.
     if event == "COMMODITY_PURCHASED" and value and self.commoditySuccessOnly[value] then return end
-    if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASED" then
+    if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASED"
+        or event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
         -- A retry may have the same item or auction ID. Only update an unambiguous receipt.
         local match, quantity
         for index, pending in ipairs(self.pendingPurchases) do

@@ -2,7 +2,8 @@ local noop = function() end
 local methods = {
     SetFrameStrata = noop, SetClampedToScreen = noop, SetMovable = noop,
     EnableMouse = noop, RegisterForDrag = noop, StartMoving = noop, StopMovingOrSizing = noop,
-    SetWidth = noop, SetJustifyH = noop, SetAutoFocus = noop, SetNumeric = noop, SetMaxLetters = noop,
+    SetWidth = noop, SetAutoFocus = noop, SetNumeric = noop, SetMaxLetters = noop,
+    SetJustifyH = function(self, alignment) self.justifyH = alignment end,
     SetAllPoints = noop, SetHighlightTexture = noop, SetWordWrap = noop, SetMaxLines = noop,
     SetHitRectInsets = noop, SetTexture = noop, SetColorTexture = noop,
     SetTexCoord = noop, SetTextColor = noop, EnableMouseWheel = noop, SetHeight = noop,
@@ -352,7 +353,10 @@ local conditions = assert(visibleText("구매 조건")):GetParent()
 local search = assert(visibleText("검색 결과")):GetParent()
 local history = assert(visibleText("구매 결과")):GetParent()
 assert(not visibleText("구매 수량", conditions) and not visibleText("목표 반복", conditions))
-assert(visibleText("가격", history) and visibleText("수량", history))
+for _, label in ipairs({ "아이템", "판매자", "가격", "수량", "상태" }) do
+    assert(visibleText(label, history).justifyH == "LEFT", label)
+end
+assert(visibleText("가격", search).justifyH == "RIGHT")
 assert(conditions.x < search.x and search.x == history.x and search.y > history.y)
 assert(search.height == 151 and history.height == 281)
 assert(search.y - search.height - history.y == 8 and history.y - history.height == conditions.y - conditions.height)
@@ -680,12 +684,19 @@ advance(0.64)
 assert(not visibleText("확인 필요"))
 advance(0.02)
 assert(visibleText("확인 필요") and findButton(stopLabel).enabled)
+local delayedReceipt = visibleRows(history)[1]
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Other Ore", 5)
+assert(delayedReceipt.state:GetText() == "확인 필요")
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Copper Ore", 2)
+assert(delayedReceipt.state:GetText() == "구매 완료")
 advance(0.25)
 assert(visibleText("검색 중…"):GetParent() == search)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 assert(findButton(stopLabel).enabled and #visibleRows(search) == 1)
 assert(findButton("즉시 구매").enabled and spaceBinding and calls.ConfirmCommoditiesPurchase == 2)
+local historyCount = #visibleRows(history)
 fire("COMMODITY_PURCHASED", key.itemID, 2)
+assert(#visibleRows(history) == historyCount)
 commodityResults[1].quantity = 7
 advance(0.91)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)

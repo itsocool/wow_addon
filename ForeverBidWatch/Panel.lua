@@ -317,7 +317,7 @@ local function listHeader(parent, priceX, priceWidth, priceLabel, quantityX, qua
     band(parent, 8, -33, 514, 19)
     text(parent, 14, -36, 140, "GameFontNormalSmall"):SetText("아이템")
     local heading = text(parent, priceX + 8, -36, priceWidth, "GameFontNormalSmall")
-    heading:SetJustifyH("RIGHT")
+    if parent == search then heading:SetJustifyH("RIGHT") end
     heading:SetText(priceLabel)
     text(parent, quantityX + 8, -36, 54, "GameFontNormalSmall"):SetText(quantityLabel or "수량")
 end
@@ -325,9 +325,7 @@ end
 listHeader(search, 265, 151, "가격", 448)
 listHeader(history, 274, 82, "가격", 362, "수량")
 text(history, sellerX + 8, -36, 116, "GameFontNormalSmall"):SetText("판매자")
-local historyStateHeader = text(history, 424, -36, 76, "GameFontNormalSmall")
-historyStateHeader:SetJustifyH("CENTER")
-historyStateHeader:SetText("상태")
+text(history, 424, -36, 76, "GameFontNormalSmall"):SetText("상태")
 
 local function buyResult(row, mouseButton)
     if mouseButton ~= "LeftButton" then return end
@@ -759,6 +757,7 @@ for _, event in ipairs({
     "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED",
     "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED",
     "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASED", "COMMODITY_PURCHASE_SUCCEEDED",
+    "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION",
     "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_PURCHASE_COMPLETED", "AUCTION_HOUSE_SHOW_ERROR",
 }) do
     events:RegisterEvent(event)

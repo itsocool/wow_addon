@@ -834,6 +834,8 @@ do
     assert(env.engine:BuyCandidate() and env:count("StartCommoditiesPurchase") == 2)
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
     assert(env:count("ConfirmCommoditiesPurchase") == 2)
+    env.engine:OnEvent("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Ore", 2)
+    assert(first.status == "확인 필요" and env.engine.order)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
     assert(first.status == "확인 필요" and env.engine.order, "An ambiguous reply must not finish the retry")
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 5)
@@ -1045,6 +1047,21 @@ do
     env:advance(0.002)
     assert(env.engine.quickResults[1].status == "확인 필요")
     assert(not env.engine.watch and not env.engine.scan and env:count("ConfirmCommoditiesPurchase") == 1)
+end
+
+do
+    local env = watchSetup(2)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    local event = "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION"
+    env.engine:OnEvent(event, "Ore", 3)
+    env.engine:OnEvent(event, "|Hitem:99|h[Ore]|h", 2)
+    assert(env.engine.order)
+    env.engine:OnEvent(event, "|Hitem:1|h[Ore]|h", 2)
+    env:advance(1)
+    assert(not env.engine.order and #env.engine.quickResults == 1)
+    assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == 2)
 end
 
 print("Auction workflow tests passed")
