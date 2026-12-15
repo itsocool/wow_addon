@@ -376,8 +376,9 @@ local inputs = {}
 for _, frame in ipairs(frames) do
     if frame.kind == "EditBox" then inputs[#inputs + 1] = frame end
 end
-assert(#inputs == 5)
-local purchaseQuantity = inputs[5]
+assert(#inputs == 6)
+local intervalInput, purchaseQuantity = inputs[5], inputs[6]
+assert(intervalInput:GetNumber() == 650)
 local link = "|cff1eff00|Hitem:2770:0:0|h[Copper Ore]|h|r"
 ChatFrameUtil.InsertLink(link)
 assert(inputs[1]:GetText() == "")
@@ -390,6 +391,10 @@ assert(not StackSplitFrame:IsShown())
 click("저장")
 assert(#ForeverBidWatchDB.watches == 0)
 inputs[3]:SetNumber(1)
+intervalInput:SetNumber(0)
+click("저장")
+assert(#ForeverBidWatchDB.watches == 0)
+intervalInput:SetNumber(650)
 click("저장")
 assert(#ForeverBidWatchDB.watches == 1 and ForeverBidWatchDB.watches[1].cap == 100
     and ForeverBidWatchDB.lastSelectedItemID == 2770)
@@ -622,6 +627,7 @@ click(addonTabLabel)
 assert(inputs[1]:GetText() == "Item 11" and visibleText("Item 11"))
 assert(inputs[3]:GetNumber() == 1)
 assert(calls.SendBrowseQuery == previousBrowseCount)
+assert(intervalInput:GetNumber() == 650)
 
 click("새 조건")
 inputs[1]:SetText("Copper")
@@ -634,10 +640,13 @@ assert(menu["Copper Ore"])
 menu["Copper Ore"]()
 assert(inputs[1]:GetText() == "Copper Ore")
 inputs[3]:SetNumber(1)
+intervalInput:SetNumber(900)
 click("저장")
+assert(ForeverBidWatchDB.watches[13].intervalMs == 900)
 assert(ForeverBidWatchDB.watches[13].id == 2770)
 
 click("새 조건")
+assert(intervalInput:GetNumber() == 650)
 inputs[1]:SetText("Item 15")
 inputs[3]:SetNumber(1)
 C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 15 } } } end
@@ -653,8 +662,13 @@ commodityResults = { { unitPrice = 20, quantity = 5 } }
 ForeverBidWatchDB.lastSelectedItemID = key.itemID
 click("Other")
 click(addonTabLabel)
+assert(intervalInput:GetNumber() == 900)
+local beforeWatch = calls.SendBrowseQuery
 click("구매 감시 시작")
-advance(1)
+advance(0.89)
+assert(calls.SendBrowseQuery == beforeWatch)
+advance(0.11)
+assert(calls.SendBrowseQuery == beforeWatch + 1)
 fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 advance(1)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
@@ -666,14 +680,14 @@ advance(0.64)
 assert(not visibleText("확인 필요"))
 advance(0.02)
 assert(visibleText("확인 필요") and findButton(stopLabel).enabled)
-advance(0.15)
+advance(0.25)
 assert(visibleText("검색 중…"):GetParent() == search)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 assert(findButton(stopLabel).enabled and #visibleRows(search) == 1)
 assert(findButton("즉시 구매").enabled and spaceBinding and calls.ConfirmCommoditiesPurchase == 2)
 fire("COMMODITY_PURCHASED", key.itemID, 2)
 commodityResults[1].quantity = 7
-advance(0.66)
+advance(0.91)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 assert(findButton("즉시 구매").enabled and findButton(stopLabel).enabled and #visibleRows(history) > 0)
 click("즉시 구매")
@@ -689,15 +703,10 @@ advance(0.66)
 local latestReceipt = visibleRows(history)[1]
 assert(latestReceipt.state:GetText() == "구매 완료")
 assert(latestReceipt.amount:GetText() == "|Ttest-coins-20:12|t" and latestReceipt.count:GetText() == "7")
-local tooltipLines = {}
-GameTooltip = {
-    SetOwner = noop, SetHyperlink = noop, Show = noop,
-    AddLine = function(_, line) tooltipLines[#tooltipLines + 1] = line end,
-}
-latestReceipt.scripts.OnEnter(latestReceipt)
-assert(tooltipLines[2] == "체결 수량 미확인" and tooltipLines[3] == "요청 총액 |Ttest-coins-140:12|t")
+assert(not latestReceipt.scripts.OnEnter and not latestReceipt.scripts.OnLeave)
+assert(visibleRows(conditions)[1].scripts.OnEnter)
 assert(findButton(stopLabel).enabled and calls.ConfirmCommoditiesPurchase == 3)
-advance(0.15)
+advance(0.25)
 fire("COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID)
 click(stopLabel)
 assert(not visibleText("검색 중…"))

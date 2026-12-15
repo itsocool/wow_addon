@@ -104,22 +104,14 @@ local function setupRow(row, amountX, amountWidth, onClick)
     row.amount:SetJustifyH("RIGHT")
     row.amount:SetWordWrap(false)
     if onClick then row:SetScript("OnClick", function(self) onClick(self.data) end) end
+end
+
+local function enableItemTooltip(row)
     row:SetScript("OnEnter", function(self)
         local data = self.data
         if not data then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetHyperlink(data.link or ("item:" .. data.id))
-        if data.message then GameTooltip:AddLine(data.message, 1, 0.82, 0, true) end
-        if data.quantity and data.requestedQuantity then
-            GameTooltip:AddLine(string.format("체결 수량 %d개", data.quantity))
-        elseif data.status == "완료" then
-            GameTooltip:AddLine("체결 수량 미확인")
-        end
-        if data.total then
-            GameTooltip:AddLine("체결 총액 " .. price(data.total))
-        elseif data.requestedTotal then
-            GameTooltip:AddLine("요청 총액 " .. price(data.requestedTotal))
-        end
         if data.seller then
             local label = data.sellerEstimated and "예상 판매자 " or "판매자 "
             GameTooltip:AddLine(label .. data.seller, 1, 1, 1, true)
@@ -167,6 +159,7 @@ local function makeList(parent, width, top, count, amountX, amountWidth, onClick
         row:SetSize(width, rowHeight)
         if index % 2 == 1 then band(row, 0, 0, width, rowHeight) end
         setupRow(row, amountX, amountWidth, onClick)
+        enableItemTooltip(row)
         list.rows[index] = row
     end
     return list
@@ -203,7 +196,9 @@ text(conditions, 157, -333, 49, "GameFontNormalSmall"):SetText("코퍼")
 local goldInput = editBox(conditions, 72, 16, -348, true, 7)
 local silverInput = editBox(conditions, 45, 101, -348, true, 2)
 local copperInput = editBox(conditions, 45, 159, -348, true, 2)
-local conditionInputs = { itemInput, goldInput, silverInput, copperInput }
+text(conditions, 14, -383, 110, "GameFontNormalSmall"):SetText("감시 주기 (ms)")
+local intervalInput = editBox(conditions, 78, 126, -377, true, 7)
+local conditionInputs = { itemInput, goldInput, silverInput, copperInput, intervalInput }
 
 local purchaseHeight = 48
 local purchase = CreateFrame("Frame", nil, search)
@@ -226,6 +221,7 @@ local function clearCondition()
         input:SetText("")
         input:ClearFocus()
     end
+    intervalInput:SetNumber(addon.DEFAULT_WATCH_INTERVAL_MS)
 end
 
 local function setItemInput(id, name)
@@ -245,6 +241,7 @@ local function editCondition(data)
     goldInput:SetNumber(math.floor(data.cap / 10000))
     silverInput:SetNumber(math.floor(data.cap / 100) % 100)
     copperInput:SetNumber(data.cap % 100)
+    intervalInput:SetNumber(data.intervalMs or addon.DEFAULT_WATCH_INTERVAL_MS)
     render()
 end
 
@@ -364,6 +361,7 @@ resultView:SetElementInitializer("Button", function(row, data)
     if not row.count then
         row.stripe = band(row, 0, 0, scrollWidth, rowHeight)
         setupRow(row, 265, 151)
+        enableItemTooltip(row)
         row.count = text(row, 448, -4, 44, "GameFontHighlightSmall")
         row:SetScript("OnClick", function(self)
             self.clickedResult = self.data
@@ -542,18 +540,23 @@ local function saveWatch(owner)
         engine:Update("상한가를 1코퍼 이상으로 입력하세요.")
         return
     end
-    findInputItem(owner, { cap = cap })
+    local intervalMs = intervalInput:GetNumber()
+    if intervalMs < 1 then
+        engine:Update("감시 주기를 1ms 이상으로 입력하세요.")
+        return
+    end
+    findInputItem(owner, { cap = cap, intervalMs = intervalMs })
 end
 
-local save = button(conditions, "저장", 62, 12, -380, saveWatch)
+local save = button(conditions, "저장", 62, 12, -406, saveWatch)
 local findItem = button(conditions, "검색", 62, 154, -305, function(owner) findInputItem(owner) end)
-local newCondition = button(conditions, "새 조건", 66, 80, -380, function()
+local newCondition = button(conditions, "새 조건", 66, 80, -406, function()
     if isBusy() then return end
     clearCondition()
     itemInput:SetFocus()
     render()
 end)
-local remove = button(conditions, "삭제", 62, 152, -380, function()
+local remove = button(conditions, "삭제", 62, 152, -406, function()
     if isBusy() or not editing then return end
     local watches = ForeverBidWatchDB.watches
     for index, watch in ipairs(watches) do
@@ -589,7 +592,7 @@ local start = button(search, "구매 감시 시작", 122, 104, -7, function()
     end
     selected = nil
     resultList:ScrollToBegin(ScrollBoxConstants.NoScrollInterpolation)
-    engine:StartWatch({ id = editing.id, name = name, cap = editing.cap })
+    engine:StartWatch({ id = editing.id, name = name, cap = editing.cap, intervalMs = editing.intervalMs })
 end)
 local stop = button(search, "구매 감시 중지", 122, 234, -7, function()
     if engine.watch then engine:Stop(true) end
