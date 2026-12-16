@@ -7,6 +7,7 @@ addon.DEFAULT_WATCH_INTERVAL_MS = 650
 local SEARCH_TIMEOUT = 8
 local PURCHASE_TIMEOUT = 0.65
 local COMMODITY_DETAILS_GRACE = 0.65
+local LATE_QUANTITY_WINDOW = 8
 local WATCH_DISPLAY_LIFETIME = 1
 local WATCH_RESULT_LIFETIME = 2
 
@@ -544,6 +545,7 @@ function Auction:ExternalQuery(commodityAction, method)
     if self.internal then return end
     if commodityAction and (not method or method == "ConfirmCommoditiesPurchase") then
         self.commodityRevision = self.commodityRevision + 1
+        self.commoditySuccessOnly = {}
     end
     if not self.open then return end
     local batch = self.batch
@@ -595,6 +597,21 @@ local function purchaseSeller(order, quantity)
     end
 end
 
+local function rememberMissingQuantity(engine, order)
+    local id = order.result.id
+    local missing = engine.commoditySuccessOnly[id] or {}
+    local entry = { quantity = order.quantity }
+    missing[#missing + 1] = entry
+    engine.commoditySuccessOnly[id] = missing
+    engine.after(LATE_QUANTITY_WINDOW, function()
+        if engine.commoditySuccessOnly[id] ~= missing then return end
+        for index, pending in ipairs(missing) do
+            if pending == entry then table.remove(missing, index); break end
+        end
+        if #missing == 0 then engine.commoditySuccessOnly[id] = nil end
+    end)
+end
+
 function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     local order = self.order
     if not order then return end
@@ -602,7 +619,6 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     self.purchaseNote = order.stage ~= "buying" and outcome == "실패" and message or nil
     local quantityUnknown = order.commoditySucceeded and not outcome
     if quantityUnknown then
-        self.commoditySuccessOnly[order.result.id] = true
         message, outcome, reason = "구매 완료. 실제 수량은 우편함을 확인하세요.", "완료", "수량 미확인"
     elseif order.stage == "buying" and not outcome then
         outcome = "응답 오류"
@@ -611,6 +627,9 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     if outcome and order.stage == "buying" then
         local result = order.result
         local quantity = not quantityUnknown and confirmed or nil
+        if outcome == "완료" and result.commodity and not quantity then
+            rememberMissingQuantity(self, order)
+        end
         local total = quantity == order.quantity and not order.priceChanged and order.total or nil
         local requestedTotal = order.direct and order.estimate or order.total
         local receipt = {
@@ -951,23 +970,43 @@ local function searchResponse(job, event, value)
     end
 end
 
-local function purchasedQuantity(order, event, value, quantity)
-    if not order.result.commodity and event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and value == order.result.auctionID then
-        return order.quantity
+local function stripColors(text)
+    return text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+end
+
+-- Match only the client's complete auction-win strings, including positional formats.
+local function parseWinMessage(message, template)
+    if not template then return end
+    local pattern = template:gsub("%%[12]%$", "%%"):gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1")
+    local nameAt, countAt = pattern:find("%%s"), pattern:find("%%d")
+    if not nameAt then return end
+    pattern = pattern:gsub("%%s", "(.+)"):gsub("%%d", "(%%d+)")
+    local name, count = message:match("^" .. pattern .. "$")
+    if countAt and countAt < nameAt then name, count = count, name end
+    return name, tonumber(count)
+end
+
+local function matchesItem(result, text)
+    local id = tonumber(text:match("|Hitem:(%d+)[:|]"))
+    if id then return id == result.id end
+    local name = stripColors(text)
+    return result.name and name ~= "" and (name == result.name or name:match("^%[(.+)%]$") == result.name)
+end
+
+local function matchesPurchase(order, event, value, quantity)
+    local result = order.result
+    if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+        return not result.commodity and value == result.auctionID, order.quantity
     end
-    if not order.result.commodity or type(quantity) ~= "number" or quantity < 1
-        or quantity > order.quantity or quantity % 1 ~= 0 then return end
-    if event == "COMMODITY_PURCHASED" and value == order.result.id then
-        return quantity
-    elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" and type(value) == "string" then
-        -- The auction chat notification carries a localized name or item link.
-        local id = tonumber(value:match("|Hitem:(%d+)[:|]"))
-        if id then
-            if id == order.result.id then return quantity end
-        elseif value ~= "" and value == order.result.name then
-            return quantity
-        end
+    if event == "CHAT_MSG_SYSTEM" and not quantity then
+        if not matchesItem(result, value) then return false end
+        if result.commodity then return true, nil end
+        return true, order.quantity
     end
+    if not result.commodity or type(quantity) ~= "number" or quantity < 1
+        or quantity > order.quantity or quantity % 1 ~= 0 then return false end
+    if event == "COMMODITY_PURCHASED" then return value == result.id, quantity end
+    return type(value) == "string" and matchesItem(result, value), quantity
 end
 
 local function purchaseError(value)
@@ -985,7 +1024,7 @@ function Auction:FinishPendingPurchase(index, pending, quantity)
     receipt.quantity, receipt.status, receipt.message = quantity, "완료", "지연된 구매 완료 응답을 받았습니다."
     receipt.seller = purchaseSeller(pending, quantity or pending.quantity)
     if not quantity then
-        self.commoditySuccessOnly[receipt.id] = true
+        rememberMissingQuantity(self, pending)
         receipt.reason = "수량 미확인"
     end
     receipt.total = quantity == pending.quantity and not pending.priceChanged and pending.total or nil
@@ -1020,27 +1059,50 @@ function Auction:OnEvent(event, value, other)
         self:CommoditySucceeded()
         return
     end
-    -- Once a quantity-free success was used, a later quantity event for the same item could belong to it.
-    if event == "COMMODITY_PURCHASED" and value and self.commoditySuccessOnly[value] then return end
-    if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASED"
-        or event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        -- A retry may have the same item or auction ID. Only update an unambiguous receipt.
-        local match, quantity
-        for index, pending in ipairs(self.pendingPurchases) do
-            if not pending.result.commodity or pending.commodityRevision == self.commodityRevision then
-                local count = purchasedQuantity(pending, event, value, other)
-                if count then
-                    if match then return end
-                    match, quantity = index, count
+    -- Each success without details can account for at most one delayed quantity event.
+    if event == "COMMODITY_PURCHASED" and type(other) == "number" and other > 0 and other % 1 == 0 then
+        local missing = self.commoditySuccessOnly[value]
+        if missing then
+            for index, entry in ipairs(missing) do
+                if other <= entry.quantity then
+                    table.remove(missing, index)
+                    if #missing == 0 then self.commoditySuccessOnly[value] = nil end
+                    return
                 end
             end
         end
-        if match then
-            local active = self.order
-            if active and active.stage == "buying" and purchasedQuantity(active, event, value, other) then return end
-            self:FinishPendingPurchase(match, self.pendingPurchases[match], quantity)
-            return
+    end
+    if event == "CHAT_MSG_SYSTEM" then
+        if (not self.order and #self.pendingPurchases == 0) or type(value) ~= "string"
+            or (issecretvalue and issecretvalue(value)) then return end
+        local message = stripColors(value)
+        value, other = parseWinMessage(message, ERR_AUCTION_COMMODITY_WON_S)
+        if not value then value, other = parseWinMessage(message, ERR_AUCTION_WON_S) end
+        if not value then return end
+    end
+    if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASED"
+        or event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" or event == "CHAT_MSG_SYSTEM" then
+        -- Compare active and delayed orders together. A notification can settle only one order.
+        local active = self.order
+        local matched, quantity, pendingIndex
+        if active and active.stage == "buying" then
+            matched, quantity = matchesPurchase(active, event, value, other)
         end
+        for index, pending in ipairs(self.pendingPurchases) do
+            if not pending.result.commodity or pending.commodityRevision == self.commodityRevision then
+                local found, count = matchesPurchase(pending, event, value, other)
+                if found then
+                    if matched then return end
+                    matched, quantity, pendingIndex = true, count, index
+                end
+            end
+        end
+        if pendingIndex then
+            self:FinishPendingPurchase(pendingIndex, self.pendingPurchases[pendingIndex], quantity)
+        elseif matched then
+            self:FinishOrder("구매 완료", true, "완료", quantity)
+        end
+        return
     end
     if self.unanswered and searchResponse(self.unanswered, event, value) then
         self.unanswered = nil
@@ -1095,10 +1157,7 @@ function Auction:OnEvent(event, value, other)
             self:FinishOrder("서버가 견적을 제공하지 못했습니다.", true, "실패", nil, "견적 불가")
         end
     elseif order.stage == "buying" then
-        local quantity = purchasedQuantity(order, event, value, other)
-        if quantity then
-            self:FinishOrder("구매 완료", true, "완료", quantity)
-        elseif (event == "AUCTION_HOUSE_SHOW_ERROR" and not self.sendingSearch)
+        if (event == "AUCTION_HOUSE_SHOW_ERROR" and not self.sendingSearch)
             or (event == "COMMODITY_PURCHASE_FAILED" and order.result.commodity) then
             local message, reason = purchaseError(value)
             self:FinishOrder(message, true, "실패", nil, reason)

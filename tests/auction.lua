@@ -682,6 +682,8 @@ do
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 18, 72)
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 2)
     assert(env.engine.order and env.engine.order.quantity == 4, "A delayed quantity event must not finish the next order")
+    env.engine:OnEvent("COMMODITY_PURCHASED", 1, 4)
+    assert(not env.engine.order and env.engine.quickResults[1].quantity == 4)
     env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
     env:advance(0.66)
     assert(not env.engine.order and env.engine.watch and env:count("ConfirmCommoditiesPurchase") == 2)
@@ -1111,6 +1113,28 @@ do
     env:advance(1)
     assert(not env.engine.order and #env.engine.quickResults == 1)
     assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == 2)
+end
+
+do
+    ERR_AUCTION_WON_S = "%s 경매에 낙찰되었습니다."
+    ERR_AUCTION_COMMODITY_WON_S = "낙찰 (%2$d개) %1$s."
+    local env = watchSetup(5)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
+    env.engine:OnEvent("CHAT_MSG_SYSTEM", "낙찰 (3개) |cffabcdef[Ore]|r.")
+    assert(not env.engine.order and env.engine.quickResults[1].quantity == 3)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 100)
+    env:advance(0.66)
+    local receipt = env.engine.quickResults[1]
+    assert(receipt.status == "응답 오류")
+    env.engine:OnEvent("CHAT_MSG_SYSTEM", "Ore 경매에 낙찰되었습니다.")
+    assert(receipt.status == "완료" and not receipt.quantity and not receipt.total)
+    assert(#env.engine.quickResults == 2)
+    env:advance(8.1)
+    assert(not env.engine.commoditySuccessOnly[1])
 end
 
 print("Auction workflow tests passed")
