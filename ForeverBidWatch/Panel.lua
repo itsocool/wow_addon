@@ -790,6 +790,7 @@ end
 events:SetScript("OnEvent", function(self, event, value, other)
     if event == "ADDON_LOADED" and value == addonName then
         ForeverBidWatchDB = ForeverBidWatchDB or {}
+        addon.InitDebug(ForeverBidWatchDB, version)
         ForeverBidWatchDB.watches = ForeverBidWatchDB.watches or {}
         for _, condition in ipairs(ForeverBidWatchDB.watches) do
             condition.quantity, condition.keepWatching = nil, nil
@@ -838,7 +839,8 @@ events:SetScript("OnEvent", function(self, event, value, other)
 end)
 
 SLASH_FOREVERBIDWATCH1 = "/fbw"
-SlashCmdList.FOREVERBIDWATCH = function()
+SlashCmdList.FOREVERBIDWATCH = function(message)
+    if addon.DebugCommand(message) then return end
     if engine and engine.open and AuctionHouseFrame and AuctionHouseFrame:IsShown() then
         attachTab()
         if panel:IsShown() then

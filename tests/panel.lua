@@ -157,6 +157,7 @@ local function advance(delay)
 end
 function GetMoney() return 100000 end
 function GetTime() return now end
+function date(format) return os.date(format, 1700000000 + math.floor(now)) end
 function PlaySoundFile() end
 C_CurrencyInfo = {
     GetCoinTextureString = function(copper)
@@ -338,6 +339,16 @@ ForeverBidWatchDB.watches, ForeverBidWatchDB.lastSelectedItemID = {}, nil
 fire("PLAYER_LOGIN")
 checkAddonCategorySort()
 fire("AUCTION_HOUSE_SHOW")
+assert(not ForeverBidWatchDB.debugEnabled and ForeverBidWatchDB.debugLog.sequence == 0)
+local function debugCommand(action)
+    local output, original = {}, print
+    print = function(line) output[#output + 1] = line end
+    SlashCmdList.FOREVERBIDWATCH("debug " .. action)
+    print = original
+    return output
+end
+debugCommand("on")
+assert(ForeverBidWatchDB.debugEnabled)
 loadAuctionHouse()
 fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.Auctioneer)
 local panel = ForeverBidWatchPanel
@@ -699,6 +710,17 @@ fire("CHAT_MSG_SYSTEM", "|Hitem:99|h[Copper Ore]|h 2개 경매에 낙찰되었�
 assert(delayedReceipt.state:GetText() == "응답 오류")
 fire("CHAT_MSG_SYSTEM", link .. " 2개 경매에 낙찰되었습니다.")
 assert(delayedReceipt.state:GetText() == "구매 완료")
+do
+    local records = table.concat(ForeverBidWatchDB.debugLog.entries, "\n")
+    assert(records:find("intervalMs=900", 1, true) and records:find("gapMs=", 1, true))
+    assert(records:find("[RESPONSE] request=", 1, true))
+    assert(records:find("[API] method=ConfirmCommoditiesPurchase", 1, true))
+    assert(records:find("[CHAT] event=CHAT_MSG_SYSTEM", 1, true))
+    assert(not records:find("입찰했습니다", 1, true))
+    local order = assert(records:match("%[TIMEOUT%] order=(%d+) stage=buying elapsedMs=650"))
+    assert(records:find("result=late order=" .. order .. " quantity=2", 1, true))
+    assert(records:find("[LATE_SUCCESS] order=" .. order, 1, true))
+end
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Copper Ore", 2)
 assert(delayedReceipt.state:GetText() == "구매 완료")
 advance(0.25)
@@ -788,4 +810,19 @@ assert(visibleText("Copper Ore\n다음 구매 4개 · 총액 |Ttest-coins-60:12|
 assert(not visibleText("검색 중…", search))
 
 pcall = luaPcall
+debugCommand("clear")
+assert(ForeverBidWatchDB.debugEnabled and ForeverBidWatchDB.debugLog.sequence == 0)
+for i = 1, 10005 do addon.Log("TEST", "n", i) end
+local ring = ForeverBidWatchDB.debugLog
+assert(#ring.entries == 10000 and ring.entries[6]:match("n=6$"))
+local lines = debugCommand("show")
+assert(#lines == 21 and lines[1]:match("n=9986$") and lines[20]:match("n=10005$"))
+addon.InitDebug(ForeverBidWatchDB, version)
+assert(ring.entries[6]:find("[SESSION]", 1, true))
+debugCommand("off")
+local count = ring.sequence
+addon.Log("IGNORED")
+assert(not ForeverBidWatchDB.debugEnabled and ring.sequence == count)
+debugCommand("clear")
+assert(#ForeverBidWatchDB.debugLog.entries == 0 and ForeverBidWatchDB.watches[1])
 print("Panel workflow tests passed")

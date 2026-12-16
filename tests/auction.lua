@@ -1,4 +1,5 @@
 local addon = {}
+assert(loadfile("ForeverBidWatch/Debug.lua"))("ForeverBidWatch", addon)
 assert(loadfile("ForeverBidWatch/Auction.lua"))("ForeverBidWatch", addon)
 
 local sounds

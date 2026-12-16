@@ -1,4 +1,9 @@
 local _, addon = ...
+local log = addon.Log
+
+local function elapsed(now, start)
+    if start then return math.floor((now - start) * 1000 + 0.5) end
+end
 
 local Auction = {}
 Auction.__index = Auction
@@ -63,6 +68,7 @@ function Auction:Update(message)
 end
 
 function Auction:UpdatePurchase(message)
+    log("PURCHASE", "order", self.order and self.order.number, "message", message)
     self.purchaseNote = message
     self:Update(message)
 end
@@ -72,16 +78,26 @@ function Auction:ClearPurchaseResults()
     self:Update()
 end
 
+local function logCall(self, method, a, b, c)
+    local order = self.order
+    log("API", "method", method, "order", order and order.number, "request", self.sendingSearch and self.sendingSearch.number,
+        "arg1", a, "arg2", b, "arg3", c)
+    return order and order.number
+end
+
 function Auction:Call(method, ...)
+    local number = logCall(self, method, ...)
     local internal = self.internal
     self.internal = method
     local ok, err = pcall(self.api[method], ...)
+    log("API_RETURN", "method", method, "order", number, "ok", ok, "error", not ok and err or nil)
     self.internal = internal
     if not ok then geterrorhandler()(err) end
     return ok
 end
 
 function Auction:CallFromClick(method, ...)
+    local number = logCall(self, method, ...)
     local previous = self.internal
     local call = { method = method }
     self.internal = call
@@ -90,17 +106,20 @@ function Auction:CallFromClick(method, ...)
     end)
     -- Protected auction calls must inherit the hardware event from the button.
     self.api[method](...)
+    log("API_RETURN", "method", method, "order", number)
     self.internal = previous
 end
 
 function Auction:Open()
     if self.open then return false end
     self.open = true
+    log("OPEN")
     self:Update("구매 조건을 선택하고 감시를 시작하세요.")
     return true
 end
 
 function Auction:Close()
+    log("CLOSE")
     local order = self.order
     self.open, self.scan, self.watch, self.partial, self.unanswered = nil, nil, nil, nil, nil
     self.results = {}
@@ -146,6 +165,7 @@ function Auction:FinishScan(message, partial)
 end
 
 function Auction:AbortScan(message)
+    log("SEARCH_ABORT", "message", message)
     local scan = self.scan
     if not scan then return end
     if scan.job and scan.job.sent then
@@ -165,6 +185,7 @@ function Auction:AbortScan(message)
 end
 
 function Auction:Stop(keepOrder)
+    log("STOP", "keepOrder", keepOrder)
     local watch, batch = self.watch, self.batch
     local resumeWatch = self.order and self.order.resumeWatch
     local purchaseNote = self.purchaseNote
@@ -196,6 +217,7 @@ function Auction:Request(scan, job, method, ...)
     end
     local function timeout()
         if current() then
+            log("TIMEOUT", "request", job.number, "method", method, "elapsedMs", elapsed(self.now(), job.sentAt))
             if scan.watched then
                 job.sent = false
             elseif job.snapshot then
@@ -215,6 +237,7 @@ function Auction:Request(scan, job, method, ...)
         local nextRequestAt = self.lastRequestAt and self.lastRequestAt + requestInterval or 0
         local delay = ready and (nextRequestAt - now) or requestInterval
         if delay > 0 then
+            log("THROTTLE", "method", method, "ready", ready, "waitMs", math.ceil(delay * 1000))
             if not scan.watched then self.after(math.min(delay, requestInterval), send) end
             return
         end
@@ -222,6 +245,10 @@ function Auction:Request(scan, job, method, ...)
             scan.watchRows = scan.watchRows or self.watch.rows
         end
         job.sent = true
+        self.requestNumber = (self.requestNumber or 0) + 1
+        job.number, job.sentAt = self.requestNumber, now
+        log("SEARCH", "request", job.number, "method", method, "item", scan.watch and scan.watch.id,
+            "intervalMs", requestInterval * 1000, "gapMs", elapsed(now, self.lastRequestAt))
         self.lastRequestAt = now
         self.sendingSearch = job
         local sent = self:Call(method, unpack(args))
@@ -253,6 +280,7 @@ function Auction:RunWatch(watch)
         if scan and scan.watched then
             -- After clearing the list, allow one refresh if the old request has stalled.
             if (scan.watchRows and scan.watchRows ~= watch.rows) or (scan.job.sent and watch.refreshPending) then
+                log("REFRESH", "replacedRequest", scan.job.number)
                 watch.refreshPending = nil
                 self.scan = nil
                 self:Scan({ watch.condition }, false, true)
@@ -318,6 +346,7 @@ function Auction:StartWatch(condition, message)
     if not condition or not self:CanStartWatch() then return false end
     local interval = (condition.intervalMs or addon.DEFAULT_WATCH_INTERVAL_MS) / 1000
     self.watch = { condition = condition, rows = {}, interval = interval }
+    log("WATCH", "item", condition.id, "name", condition.name, "cap", condition.cap, "intervalMs", interval * 1000)
     self.purchaseNote = nil
     self.results, self.batch, self.partial, self.manualRowsHidden = {}, nil, nil, nil
     if self.unanswered then
@@ -425,6 +454,9 @@ end
 function Auction:RefreshWatchRows(watch)
     local results, retained = self.results, watch.rows
     local rows = listingRows(results)
+    local first = rows[1]
+    log("RESULT", "item", watch.condition.id, "rows", #rows, "unitPrice", first and first.unitPrice,
+        "quantity", first and first.quantity, "available", first and first.available, "buyable", first and first.buyable)
     if #rows == 0 then return end
 
     local displayUntil = self.now() + WATCH_DISPLAY_LIFETIME
@@ -543,6 +575,7 @@ end
 
 function Auction:ExternalQuery(commodityAction, method)
     if self.internal then return end
+    log("EXTERNAL", "method", method, "purchase", commodityAction)
     if commodityAction and (not method or method == "ConfirmCommoditiesPurchase") then
         self.commodityRevision = self.commodityRevision + 1
         self.commoditySuccessOnly = {}
@@ -624,6 +657,8 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
         outcome = "응답 오류"
         table.insert(self.pendingPurchases, order)
     end
+    log("STATUS", "order", order.number, "stage", order.stage, "result", outcome, "confirmed", confirmed,
+        "reason", reason, "message", message, "elapsedMs", elapsed(self.now(), order.startedAt))
     if outcome and order.stage == "buying" then
         local result = order.result
         local quantity = not quantityUnknown and confirmed or nil
@@ -768,6 +803,11 @@ function Auction:BeginInstantPurchase()
 end
 
 function Auction:Prepare(result, quantity, candidate)
+    self.orderNumber = (self.orderNumber or 0) + 1
+    local startedAt = self.now()
+    log("BUY", "order", self.orderNumber, "item", result and result.id, "auction", result and result.auctionID,
+        "quantity", quantity, "unitPrice", result and result.unitPrice, "total", candidate and candidate.total,
+        "instant", candidate ~= nil)
     if not self.open or self.order or (self.scan and not self.scan.watched) or not result or not result.buyable then return false end
     if self.watch and (not candidate or candidate ~= self.watch.candidate) then return false end
     local found = false
@@ -779,12 +819,13 @@ function Auction:Prepare(result, quantity, candidate)
     end
     if not found then return false end
     if not self.api.IsThrottledMessageSystemReady() then
+        log("THROTTLE", "order", self.orderNumber, "ready", false)
         self:UpdatePurchase("경매장이 처리 중입니다. 잠시 후 다시 눌러 주세요.")
         return false
     end
     local direct = candidate ~= nil
     local order = { result = result, stage = "quoted", quantity = result.quantity, total = result.price,
-        direct = direct, watch = self.watch }
+        direct = direct, watch = self.watch, number = self.orderNumber, startedAt = startedAt }
     if direct and not order.watch then
         order.resumeWatch = { id = result.id, name = result.name, cap = result.cap }
     end
@@ -823,6 +864,7 @@ function Auction:Prepare(result, quantity, candidate)
         if direct then self:BeginInstantPurchase() end
         self.after(PURCHASE_TIMEOUT, function()
             if self.order == order and (order.stage == "waiting" or order.stage == "discard") then
+                log("TIMEOUT", "order", order.number, "stage", order.stage, "elapsedMs", elapsed(self.now(), order.startedAt))
                 self:CancelQuote("견적 응답이 지연됐습니다.", true, "실패", "견적 응답 없음")
             end
         end)
@@ -857,6 +899,8 @@ end
 function Auction:Quote(unitPrice, total)
     local order = self.order
     if not order or not order.result.commodity then return end
+    log("QUOTE", "order", order.number, "unitPrice", unitPrice, "total", total, "estimate", order.estimate,
+        "elapsedMs", elapsed(self.now(), order.startedAt))
     if order.stage == "discard" then
         self:CancelQuote("구매를 취소했습니다.")
     elseif order.stage == "buying" then
@@ -933,10 +977,13 @@ function Auction:Confirm()
         return false
     end
     order.stage = "buying"
+    order.sentAt = self.now()
+    log("CONFIRM", "order", order.number, "total", order.total, "quantity", order.quantity)
     self.purchaseNote = nil
     order.commodityRevision = self.commodityRevision
     self.after(PURCHASE_TIMEOUT, function()
         if self.order == order and not order.commoditySucceeded then
+            log("TIMEOUT", "order", order.number, "stage", order.stage, "elapsedMs", elapsed(self.now(), order.sentAt))
             local message = order.priceChanged and "구매 요청 후 가격이 바뀌어 결과를 확인하지 못했습니다."
                 or "구매 응답을 확인하지 못했습니다."
             self:FinishOrder(message .. " 우편함을 확인하세요.", true)
@@ -1020,6 +1067,7 @@ local function purchaseError(value)
 end
 
 function Auction:FinishPendingPurchase(index, pending, quantity)
+    log("LATE_SUCCESS", "order", pending.number, "quantity", quantity, "elapsedMs", elapsed(self.now(), pending.sentAt))
     local receipt = pending.receipt
     receipt.quantity, receipt.status, receipt.message = quantity, "완료", "지연된 구매 완료 응답을 받았습니다."
     receipt.seller = purchaseSeller(pending, quantity or pending.quantity)
@@ -1038,16 +1086,23 @@ function Auction:CommoditySucceeded()
     local pendingIndex
     for index, pending in ipairs(self.pendingPurchases) do
         if pending.result.commodity and pending.commodityRevision == self.commodityRevision then
-            if order then return end
+            if order then
+                log("MATCH", "result", "ambiguous", "order", order.number, "otherOrder", pending.number)
+                return
+            end
             order, pendingIndex = pending, index
         end
     end
-    if not order or order.commodityRevision ~= self.commodityRevision or order.commoditySucceeded then return end
+    if not order or order.commodityRevision ~= self.commodityRevision or order.commoditySucceeded then
+        log("MATCH", "result", "unmatched_or_duplicate", "order", order and order.number)
+        return
+    end
     if pendingIndex then
         self:FinishPendingPurchase(pendingIndex, order)
         return
     end
     order.commoditySucceeded = true
+    log("MATCH", "result", "success_without_quantity", "order", order.number)
     -- Give the quantity-bearing event time to arrive before recording an unknown quantity.
     self.after(COMMODITY_DETAILS_GRACE, function()
         if self.order == order then self:FinishOrder("구매 완료", true) end
@@ -1055,6 +1110,9 @@ function Auction:CommoditySucceeded()
 end
 
 function Auction:OnEvent(event, value, other)
+    if event ~= "CHAT_MSG_SYSTEM" then
+        log("EVENT", "event", event, "arg1", value, "arg2", other, "order", self.order and self.order.number)
+    end
     if event == "COMMODITY_PURCHASE_SUCCEEDED" then
         self:CommoditySucceeded()
         return
@@ -1065,6 +1123,7 @@ function Auction:OnEvent(event, value, other)
         if missing then
             for index, entry in ipairs(missing) do
                 if other <= entry.quantity then
+                    log("MATCH", "result", "delayed_quantity_ignored", "item", value, "quantity", other)
                     table.remove(missing, index)
                     if #missing == 0 then self.commoditySuccessOnly[value] = nil end
                     return
@@ -1073,12 +1132,13 @@ function Auction:OnEvent(event, value, other)
         end
     end
     if event == "CHAT_MSG_SYSTEM" then
-        if (not self.order and #self.pendingPurchases == 0) or type(value) ~= "string"
+        if (not self.order and #self.pendingPurchases == 0 and not addon.DebugEnabled()) or type(value) ~= "string"
             or (issecretvalue and issecretvalue(value)) then return end
         local message = stripColors(value)
         value, other = parseWinMessage(message, ERR_AUCTION_COMMODITY_WON_S)
         if not value then value, other = parseWinMessage(message, ERR_AUCTION_WON_S) end
         if not value then return end
+        log("CHAT", "event", event, "message", message, "item", value, "quantity", other)
     end
     if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" or event == "COMMODITY_PURCHASED"
         or event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" or event == "CHAT_MSG_SYSTEM" then
@@ -1092,11 +1152,18 @@ function Auction:OnEvent(event, value, other)
             if not pending.result.commodity or pending.commodityRevision == self.commodityRevision then
                 local found, count = matchesPurchase(pending, event, value, other)
                 if found then
-                    if matched then return end
+                    if matched then
+                        log("MATCH", "event", event, "result", "ambiguous", "otherOrder", pending.number,
+                            "order", (self.pendingPurchases[pendingIndex] or active).number)
+                        return
+                    end
                     matched, quantity, pendingIndex = true, count, index
                 end
             end
         end
+        local match = matched and (self.pendingPurchases[pendingIndex] or active)
+        log("MATCH", "event", event, "result", pendingIndex and "late" or matched and "active" or "unmatched",
+            "order", match and match.number, "quantity", quantity, "pending", #self.pendingPurchases)
         if pendingIndex then
             self:FinishPendingPurchase(pendingIndex, self.pendingPurchases[pendingIndex], quantity)
         elseif matched then
@@ -1120,6 +1187,7 @@ function Auction:OnEvent(event, value, other)
         end
         local response = searchResponse(job, event, value)
         if response then
+            log("RESPONSE", "request", job.number, "event", event, "elapsedMs", elapsed(self.now(), job.sentAt))
             job.sent = false
             if scan.watched and scan.watchRows and scan.watchRows ~= self.watch.rows then
                 self:FinishScan()
