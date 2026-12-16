@@ -124,7 +124,8 @@ function Auction:FinishScan(message, partial)
     table.sort(scan.results or self.results, cheaper)
     if scan.watched then
         local watch = self.watch
-        if not partial and not scan.discardResults then
+        if not partial and (not scan.watchRows or scan.watchRows == watch.rows) then
+            watch.refreshPending = nil
             self.results = scan.results
             self:RefreshWatchRows(watch)
             if not self.order then watch.candidate = self:FindCandidate(watch.condition) end
@@ -182,10 +183,7 @@ end
 
 function Auction:Request(scan, job, method, ...)
     local args = { ... }
-    local requestInterval = MANUAL_REQUEST_INTERVAL
-    if scan.watched then
-        requestInterval = (scan.watch.intervalMs or addon.DEFAULT_WATCH_INTERVAL_MS) / 1000
-    end
+    local requestInterval = scan.watched and self.watch.interval or MANUAL_REQUEST_INTERVAL
     scan.job = job
     job.sent = false
     job.adding = method:match("^RequestMore") ~= nil
@@ -210,14 +208,17 @@ function Auction:Request(scan, job, method, ...)
         end
     end
     local function send()
-        if not current() then return end
+        if not current() or job.sent then return end
         local ready = self.api.IsThrottledMessageSystemReady()
         local now = self.now()
         local nextRequestAt = self.lastRequestAt and self.lastRequestAt + requestInterval or 0
         local delay = ready and (nextRequestAt - now) or requestInterval
         if delay > 0 then
-            self.after(math.min(delay, requestInterval), send)
+            if not scan.watched then self.after(math.min(delay, requestInterval), send) end
             return
+        end
+        if scan.watched and job.kind == "detail" then
+            scan.watchRows = scan.watchRows or self.watch.rows
         end
         job.sent = true
         self.lastRequestAt = now
@@ -234,10 +235,32 @@ function Auction:Request(scan, job, method, ...)
             self:Update()
         end
     end
-    if not scan.watched then self.after(SEARCH_TIMEOUT, timeout) end
-    -- A replacement scan keeps the last send's deadline instead of adding a full interval.
-    self.after(scan.retry and 0 or requestInterval, send)
-    scan.retry = nil
+    if scan.watched then
+        job.send = send
+    else
+        self.after(SEARCH_TIMEOUT, timeout)
+        self.after(requestInterval, send)
+    end
+end
+
+-- Only this timer dispatches watched searches. Orders never reset its deadline.
+function Auction:RunWatch(watch)
+    local function tick()
+        if self.watch ~= watch then return end
+        self.after(watch.interval, tick)
+        local scan = self.scan
+        if scan and scan.watched then
+            -- After clearing the list, allow one refresh if the old request has stalled.
+            if (scan.watchRows and scan.watchRows ~= watch.rows) or (scan.job.sent and watch.refreshPending) then
+                watch.refreshPending = nil
+                self.scan = nil
+                self:Scan({ watch.condition }, false, true)
+                scan = self.scan
+            end
+            if scan and not scan.job.sent then scan.job.send() end
+        end
+    end
+    self.after(watch.interval, tick)
 end
 
 function Auction:NextWatch(scan)
@@ -269,7 +292,7 @@ function Auction:NextKey(scan)
     self:Request(scan, { kind = "detail", key = key }, "SendSearchQuery", key, self.sorts, false)
 end
 
-function Auction:Scan(watches, missing, watched, retry)
+function Auction:Scan(watches, missing, watched)
     if not self.open or self.scan or self.unanswered or (not watched and (self.watch or self.order)) then return false end
     local results = {}
     if not watched then self.results, self.batch, self.partial, self.manualRowsHidden = results, nil, nil, nil end
@@ -279,7 +302,7 @@ function Auction:Scan(watches, missing, watched, retry)
         self:Update(missing and "품목 정보를 불러오는 중입니다. 잠시 후 다시 조회하세요." or "관심 품목을 등록하세요.")
         return false
     end
-    self.scan = { watches = watches, index = 0, partial = missing, seenAuctions = {}, watched = watched, results = results, retry = retry }
+    self.scan = { watches = watches, index = 0, partial = missing, seenAuctions = {}, watched = watched, results = results }
     self:NextWatch(self.scan)
     if not watched then self:Update("관심 품목 검색 중…") end
     return true
@@ -292,7 +315,8 @@ end
 
 function Auction:StartWatch(condition, message)
     if not condition or not self:CanStartWatch() then return false end
-    self.watch = { condition = condition, rows = {} }
+    local interval = (condition.intervalMs or addon.DEFAULT_WATCH_INTERVAL_MS) / 1000
+    self.watch = { condition = condition, rows = {}, interval = interval }
     self.purchaseNote = nil
     self.results, self.batch, self.partial, self.manualRowsHidden = {}, nil, nil, nil
     if self.unanswered then
@@ -300,6 +324,7 @@ function Auction:StartWatch(condition, message)
     else
         self:Scan({ condition }, false, true)
     end
+    self:RunWatch(self.watch)
     self:Update(message or "선택한 품목을 감시 중입니다.")
     return true
 end
@@ -606,12 +631,6 @@ function Auction:FinishOrder(message, invalidate, outcome, confirmed, reason)
     end
     if watch and self.watch == watch then
         watch.candidate = nil
-        local retry = outcome == "응답 오류"
-        -- Keep an already queued request. A sent request could otherwise stall until SEARCH_TIMEOUT.
-        if outcome == "실패" or (retry and (not self.scan or self.scan.job.sent)) then
-            self.scan, self.unanswered, self.partial = nil, nil, nil
-            self:Scan({ watch.condition }, false, true, retry)
-        end
     elseif order.resumeWatch and (outcome == "완료" or outcome == "실패" or outcome == "응답 오류")
         and (not order.batch or (self.batch == order.batch and not self:GetBatchCandidate(order.batch.conditions))) then
         if self:StartWatch(order.resumeWatch, message .. " 다음 매물을 감시합니다.") then return end
@@ -726,15 +745,7 @@ function Auction:BeginInstantPurchase()
     end
     self.results = {}
     watch.rows, watch.candidate = {}, nil
-    local scan = self.scan
-    local job = scan and scan.job
-    if not job or job.kind ~= "detail" then return end
-    if job.sent then
-        scan.discardResults = true
-    elseif job.adding or scan.keyIndex > 1 then
-        self.scan = nil
-        self:Scan({ watch.condition }, false, true)
-    end
+    watch.refreshPending = true
 end
 
 function Auction:Prepare(result, quantity, candidate)
@@ -1048,7 +1059,7 @@ function Auction:OnEvent(event, value, other)
         local response = searchResponse(job, event, value)
         if response then
             job.sent = false
-            if scan.discardResults then
+            if scan.watched and scan.watchRows and scan.watchRows ~= self.watch.rows then
                 self:FinishScan()
             elseif response == "browse" then
                 self:BrowseResults(scan, job)

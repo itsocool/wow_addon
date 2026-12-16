@@ -342,9 +342,12 @@ local function watchSetup(available, cap, intervalMs)
 end
 
 local function watchResults(env, event)
-    env:advance(1.01)
-    env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-    env:advance(1.01)
+    local interval = (env.engine.watch.condition.intervalMs or addon.DEFAULT_WATCH_INTERVAL_MS) / 1000
+    if not env.engine.watch.commodityKey then
+        env:advance(interval)
+        env.engine:OnEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    end
+    env:advance(interval)
     env.engine:OnEvent(event or "COMMODITY_SEARCH_RESULTS_UPDATED", event and watchedKey or 1)
 end
 
@@ -440,6 +443,30 @@ do
     assert(#rows == 1 and rows[1].unitPrice == 15, "The next search can populate the list while the purchase is pending")
 end
 
+-- The same clock must keep running across quote, confirmation, and order completion.
+for _, outcome in ipairs({ "COMMODITY_PURCHASED", "COMMODITY_PURCHASE_FAILED", "timeout" }) do
+    local env = watchSetup(2, nil, 200)
+    watchResults(env)
+    local started = env.now
+    env:advance(0.05)
+    assert(env.engine:BuyCandidate())
+    for tick = 1, 7 do
+        env:advance(started + tick * 0.2 + 0.001 - env.now)
+        assert(env:count("SendSearchQuery") == tick + 1)
+        assert(math.abs(env.engine.lastRequestAt - started - tick * 0.2) < 0.000001)
+        env:advance(0.04)
+        env.commodities[1].quantity = tick + 2
+        env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+        assert(env.engine:VisibleResults()[1].quantity == tick + 2)
+        if tick == 3 then env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40) end
+        if tick == 4 and outcome ~= "timeout" then env.engine:OnEvent(outcome, 1, 2) end
+        if env.engine.order then assert(not env.engine:BuyCandidate()) end
+    end
+    assert(not env.engine.order and env.engine:GetCandidate().quantity == 9)
+    assert(env:count("StartCommoditiesPurchase") == 1 and env:count("ConfirmCommoditiesPurchase") == 1)
+    assert(#env.engine.quickResults == 1)
+end
+
 for _, intervalMs in ipairs({ 400, 900 }) do
     local env = watchSetup(2, nil, intervalMs)
     watchResults(env)
@@ -465,18 +492,19 @@ for _, state in ipairs({ "queued", "sent", "stopped", "throttled" }) do
     local env = watchSetup(2)
     watchResults(env)
     env:advance(state == "queued" and 0.3 or 0.66)
+    local scan = env.engine.scan
+    local due = env.engine.lastRequestAt + 0.65
     assert(env.engine:BuyCandidate())
     env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
     env.engine:OnEvent("COMMODITY_PURCHASE_FAILED")
-    local failedAt = env.now
     local searches = env:count("SendSearchQuery")
-    assert(not env.engine.scan.job.sent and not env.engine.unanswered)
+    assert(env.engine.scan == scan and not env.engine.unanswered, "Purchase failure must not reset the watch")
     env:advance(0.2)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(not env.engine:GetCandidate())
     if state == "stopped" then env.engine:Stop() end
     if state == "throttled" then env.ready = false end
-    env:advance(0.449)
+    env:advance(due - env.now - 0.001)
     assert(env:count("SendSearchQuery") == searches)
     env:advance(0.002)
     if state == "stopped" or state == "throttled" then
@@ -486,7 +514,7 @@ for _, state in ipairs({ "queued", "sent", "stopped", "throttled" }) do
         assert(env:count("SendSearchQuery") == searches + (state == "throttled" and 1 or 0))
     else
         assert(env:count("SendSearchQuery") == searches + 1)
-        assert(math.abs(env.calls[#env.calls].at - failedAt - 0.65) < 0.000001)
+        assert(math.abs(env.calls[#env.calls].at - due) < 0.000001)
         env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
         assert(env.engine:GetCandidate())
     end
@@ -626,7 +654,7 @@ do
     env:advance(0.02)
     assert(env:count("SendSearchQuery") == 1)
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
-    env:advance(0.64)
+    env:advance(0.63)
     assert(env:count("SendSearchQuery") == 1)
     env:advance(0.02)
     assert(env:count("SendBrowseQuery") == 1 and env:count("SendSearchQuery") == 2)
@@ -821,13 +849,13 @@ do
     env.engine:OnEvent("COMMODITY_PURCHASED", 1, 1)
     assert(env.engine.quickResults[1].status == "완료" and env.engine.quickResults[1].quantity == 1)
     assert(env.engine.watch and env.engine.scan and env:count("SendBrowseQuery") == 1)
-    assert(env:count("SendSearchQuery") == 3, "A timed-out watch query must be retried")
+    assert(env:count("SendSearchQuery") == 4, "Retry on the first tick after the eight-second search timeout")
     env.commodities[1].quantity = 1
     env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
     assert(env.engine.scan and not env.engine.unanswered)
     assert(env.engine.watch and #env.engine:VisibleResults() == 1 and env.engine:GetCandidate().quantity == 1)
     env:advance(1)
-    assert(env:count("SendSearchQuery") == 4 and env:count("ConfirmCommoditiesPurchase") == 1)
+    assert(env:count("SendSearchQuery") == 5 and env:count("ConfirmCommoditiesPurchase") == 1)
 end
 
 do
