@@ -3,9 +3,7 @@ local LIMIT = 10000
 local db, version, started
 
 local function field(value)
-    if issecretvalue and issecretvalue(value) then return "<hidden>" end
     if type(value) == "table" then return tostring(value.itemID or "<table>") end
-    if value == nil then return "-" end
     return tostring(value):gsub("[\r\n]", " ")
 end
 
@@ -21,7 +19,9 @@ function addon.Log(tag, ...)
         date("%Y-%m-%d %H:%M:%S"), (GetTime() - started) * 1000, tag) }
     for i = 1, select("#", ...), 2 do
         local key, value = select(i, ...)
-        parts[#parts + 1] = key .. "=" .. field(value)
+        if not (issecretvalue and issecretvalue(value)) and value ~= nil then
+            parts[#parts + 1] = key .. "=" .. field(value)
+        end
     end
     log.entries[log.sequence % LIMIT + 1] = table.concat(parts, " ")
     log.sequence = log.sequence + 1

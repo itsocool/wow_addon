@@ -1138,4 +1138,63 @@ do
     assert(not env.engine.commoditySuccessOnly[1])
 end
 
+-- Replay the live sequence for orders 36, 37 and 39, including a previous unanswered order.
+for _, delay in ipairs({ 0.713, 0.665, 0.773 }) do
+    local env = watchSetup(1, nil, 850)
+    env.commodities[1].unitPrice = 11
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 11, 11)
+    env:advance(16)
+    local old = env.engine.quickResults[1]
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 11, 11)
+    env:advance(delay)
+    local receipt = env.engine.quickResults[1]
+    env.engine:OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 0)
+    env.engine:OnEvent("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Ore", 1)
+    env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
+    assert(receipt.status == "완료" and receipt.quantity == 1 and receipt.total == 11)
+    assert(old.status == "응답 오류" and #env.engine.pendingPurchases == 0)
+    assert(#env.engine.quickResults == 2 and env:count("ConfirmCommoditiesPurchase") == 2)
+end
+
+-- A matching named win and the generic success in the same frame describe one purchase.
+do
+    local env = watchSetup(1)
+    watchResults(env)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 20)
+    env:advance(0.66)
+    local first = env.engine.quickResults[1]
+    env.commodities[1].quantity = 2
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(env.engine:BuyCandidate())
+    env.engine:OnEvent("COMMODITY_PRICE_UPDATED", 20, 40)
+    env.engine:OnEvent("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Ore", 2)
+    env.engine:OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
+    assert(first.status == "응답 오류" and env.engine.quickResults[1].status == "완료")
+end
+
+do
+    local env = watchSetup(1)
+    GetTime = function() return env.now end
+    date = function() return "test" end
+    local db = { debugEnabled = true }
+    addon.InitDebug(db, "test")
+    env.commodities = {}
+    watchResults(env)
+    local count = db.debugLog.sequence
+    for i = 1, 100 do watchResults(env) end
+    assert(db.debugLog.sequence == count, "Empty watch ticks should not generate diagnostic noise")
+    env.commodities = { { unitPrice = 11, quantity = 1 } }
+    watchResults(env)
+    watchResults(env)
+    assert(db.debugLog.sequence == count + 1, "Only the change in the offer should be logged")
+    env:advance(1.8)
+    env.engine:OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    assert(db.debugLog.entries[count + 2]:find("[SLOW_SEARCH]", 1, true))
+end
+
 print("Auction workflow tests passed")
